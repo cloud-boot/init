@@ -42,8 +42,8 @@ github.com/go-filesystems/detect v0.6.0 h1:ChWi8ZT4Tiaj53cUq07rO4+EYHGp/LxJCu2/y
 github.com/go-filesystems/detect v0.6.0/go.mod h1:O4tcwj5LxtD9gvm+IznZCHwzFMdAXDML+8v2JnMv1DY=
 github.com/go-filesystems/detect/fat32reg v0.0.0-20261117001403-3271f6607ddd h1:uxJgTvdcrTB94Ke0EHbyhh2Fx4sDpivgBvV5v3TmwYU=
 github.com/go-filesystems/detect/fat32reg v0.0.0-20261117001403-3271f6607ddd/go.mod h1:yTS9wpOP8dOQxIEhKKv75ikWV5E1+KHAo4BJ0eaLoFw=
-github.com/go-filesystems/ext4 v0.7.4 h1:JuhlQ4uJ5XvAad9YVBBjtqnklqa/9zB3FqKkvmDsqVw=
-github.com/go-filesystems/ext4 v0.7.4/go.mod h1:RW77aww57136Ho4EhFwyNcEodTKrC2Dxjoi8mTfUnmI=
+github.com/go-filesystems/ext4 v0.8.0 h1:TvkUzSScXLGynHvREqZkWqmKWhXzMHYWWwqTutHsZJc=
+github.com/go-filesystems/ext4 v0.8.0/go.mod h1:RW77aww57136Ho4EhFwyNcEodTKrC2Dxjoi8mTfUnmI=
 github.com/go-filesystems/fat32 v0.13.0 h1:7F6w9RHJeb3Zw+1QKmxprP8L8g1jayyiSjyBpelNNMc=
 github.com/go-filesystems/fat32 v0.13.0/go.mod h1:qt1vRLxSH0Fr1G+F9BGaotGsDyvuakMXVboyUnnp6N0=
 github.com/go-filesystems/inflight v0.6.0 h1:6JoAXtIJD5X2ewj/wf7ZuIrTgoab01VTRXgo6wlpk5o=
