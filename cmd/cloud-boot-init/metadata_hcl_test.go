@@ -1,17 +1,37 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
+// captureLog redirects the standard logger into a buffer for the
+// duration of the test. The log line applyHCL2UserData emits when a
+// user-data document carries no cloudboot block is the observable
+// that distinguishes "present and empty" from "absent entirely", and
+// a test that does not read it cannot catch a mutation on the
+// presence check.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(old) })
+	return &buf
+}
+
+const noBlockLog = "no `cloudboot` block in HCL2 user-data"
+
 // TestApplyMetadataOverrides_HCL2Happy covers the HCL2 code path end
 // to end: fetching, header detection, bounded evaluation and cmd map
 // updates. The document has the full set of cloudboot knobs.
 func TestApplyMetadataOverrides_HCL2Happy(t *testing.T) {
+	logs := captureLog(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `#guest-init
 
@@ -39,6 +59,9 @@ hostname = "web-01"
 	if err := applyMetadataOverrides(srv.URL, cmd); err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(logs.String(), noBlockLog) {
+		t.Errorf("no-block log emitted for a document carrying a cloudboot block: %s", logs.String())
+	}
 
 	want := map[string]string{
 		"cloudboot.plan":           "registry.example.com/boot/production:latest",
@@ -61,6 +84,7 @@ hostname = "web-01"
 // a valid HCL2 user-data that holds only guest-init attributes and no
 // cloudboot block. Init logs a no-op and leaves cmd alone.
 func TestApplyMetadataOverrides_HCL2NoBlock(t *testing.T) {
+	logs := captureLog(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `#guest-init
 
@@ -74,6 +98,9 @@ hostname = "web-01"
 	}
 	if cmd["cloudboot.plan"] != "pre-existing" {
 		t.Errorf("plan unexpectedly modified: %q", cmd["cloudboot.plan"])
+	}
+	if !strings.Contains(logs.String(), noBlockLog) {
+		t.Errorf("no-block log missing — presence check did not fire: %s", logs.String())
 	}
 }
 

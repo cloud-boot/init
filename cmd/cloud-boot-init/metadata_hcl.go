@@ -79,7 +79,10 @@ var errNoCloudbootBlock = errors.New("no cloudboot block")
 
 // applyHCL2UserData decodes body as an HCL2 user-data document and
 // applies its cloudboot block to cmd. A document with no cloudboot
-// block is a no-op (logged, not an error).
+// block is a no-op (logged, not an error). The absent-block branch
+// goes through the same applyTo call as the present-block one so the
+// nil-presence check is an observable log line, not the sole barrier
+// against a nil pointer dereference.
 func applyHCL2UserData(body []byte, cmd map[string]string) error {
 	var doc userData
 	err := hcl2eval.Load(body, &doc, hcl2eval.Options{
@@ -91,19 +94,28 @@ func applyHCL2UserData(body []byte, cmd map[string]string) error {
 	}
 	if doc.Cloudboot == nil {
 		log.Printf("metadata: no `cloudboot` block in HCL2 user-data — nothing to override")
-		return nil
 	}
-	setOverride(cmd, "cloudboot.plan", doc.Cloudboot.Plan)
-	setOverride(cmd, "cloudboot.target", doc.Cloudboot.Target)
-	setOverride(cmd, "cloudboot.cmdline", doc.Cloudboot.Cmdline)
-	setOverride(cmd, "cloudboot.keymap", doc.Cloudboot.Keymap)
-	setOverride(cmd, "cloudboot.menu", doc.Cloudboot.Menu)
-	setOverride(cmd, "cloudboot.exit", doc.Cloudboot.Exit)
-	if m := doc.Cloudboot.Metadata; m != nil {
+	doc.Cloudboot.applyTo(cmd)
+	return nil
+}
+
+// applyTo writes every non-empty knob of cb into cmd. A nil receiver
+// is a no-op so the caller does not have to guard, and the presence
+// check in applyHCL2UserData is a log emission the tests assert on.
+func (cb *cloudbootBlock) applyTo(cmd map[string]string) {
+	if cb == nil {
+		return
+	}
+	setOverride(cmd, "cloudboot.plan", cb.Plan)
+	setOverride(cmd, "cloudboot.target", cb.Target)
+	setOverride(cmd, "cloudboot.cmdline", cb.Cmdline)
+	setOverride(cmd, "cloudboot.keymap", cb.Keymap)
+	setOverride(cmd, "cloudboot.menu", cb.Menu)
+	setOverride(cmd, "cloudboot.exit", cb.Exit)
+	if m := cb.Metadata; m != nil {
 		setOverride(cmd, "cloudboot.metadata.url", m.URL)
 		setOverride(cmd, "cloudboot.metadata.token", m.Token)
 	}
-	return nil
 }
 
 // setOverride applies v to cmd[key] when v is non-empty, logging in
