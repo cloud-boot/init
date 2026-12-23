@@ -94,18 +94,17 @@ func applyHCL2UserData(body []byte, cmd map[string]string) error {
 	}
 	if doc.Cloudboot == nil {
 		log.Printf("metadata: no `cloudboot` block in HCL2 user-data — nothing to override")
+		return nil
 	}
 	doc.Cloudboot.applyTo(cmd)
 	return nil
 }
 
-// applyTo writes every non-empty knob of cb into cmd. A nil receiver
-// is a no-op so the caller does not have to guard, and the presence
-// check in applyHCL2UserData is a log emission the tests assert on.
+// applyTo writes every non-empty knob of cb into cmd. The caller guards
+// against a nil block in applyHCL2UserData: the presence check there is
+// a log emission the tests assert on, so a dereference here only happens
+// when cb is known to be non-nil.
 func (cb *cloudbootBlock) applyTo(cmd map[string]string) {
-	if cb == nil {
-		return
-	}
 	setOverride(cmd, "cloudboot.plan", cb.Plan)
 	setOverride(cmd, "cloudboot.target", cb.Target)
 	setOverride(cmd, "cloudboot.cmdline", cb.Cmdline)
