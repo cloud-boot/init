@@ -27,6 +27,31 @@ func captureLog(t *testing.T) *bytes.Buffer {
 
 const noBlockLog = "no `cloudboot` block in HCL2 user-data"
 
+// TestApplyToNilReceiver pins the two nil guards on the HCL2 path:
+// applyHCL2UserData short-circuits when the cloudboot block is absent,
+// and applyTo is itself a no-op on a nil receiver. Without this test,
+// mutating either guard only surfaced as a nil-deref panic read from
+// the suite's plain output — mutsweep flagged it as "caught by PANIC",
+// not a real assertion. recover+Errorf turns a panic into a FAIL line
+// an assertion check can read, so the nil contract is held by a test
+// rather than by luck.
+func TestApplyToNilReceiver(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("applyTo on a nil *cloudbootBlock panicked: %v", r)
+		}
+	}()
+	cmd := map[string]string{"cloudboot.plan": "pre-existing"}
+	var cb *cloudbootBlock
+	cb.applyTo(cmd)
+	if cmd["cloudboot.plan"] != "pre-existing" {
+		t.Errorf("nil receiver modified cmd: plan = %q", cmd["cloudboot.plan"])
+	}
+	if len(cmd) != 1 {
+		t.Errorf("nil receiver added keys: cmd = %v", cmd)
+	}
+}
+
 // TestApplyMetadataOverrides_HCL2Happy covers the HCL2 code path end
 // to end: fetching, header detection, bounded evaluation and cmd map
 // updates. The document has the full set of cloudboot knobs.

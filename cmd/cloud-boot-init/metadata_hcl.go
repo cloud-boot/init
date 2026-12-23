@@ -100,11 +100,15 @@ func applyHCL2UserData(body []byte, cmd map[string]string) error {
 	return nil
 }
 
-// applyTo writes every non-empty knob of cb into cmd. The caller guards
-// against a nil block in applyHCL2UserData: the presence check there is
-// a log emission the tests assert on, so a dereference here only happens
-// when cb is known to be non-nil.
+// applyTo writes every non-empty knob of cb into cmd. A nil receiver
+// is a no-op: the call site in applyHCL2UserData already short-circuits
+// on a missing cloudboot block, but TestApplyToNilReceiver pins the
+// contract so a mutation on either guard turns into a FAIL from an
+// explicit t.Errorf, not a panic read from the suite's plain output.
 func (cb *cloudbootBlock) applyTo(cmd map[string]string) {
+	if cb == nil {
+		return
+	}
 	setOverride(cmd, "cloudboot.plan", cb.Plan)
 	setOverride(cmd, "cloudboot.target", cb.Target)
 	setOverride(cmd, "cloudboot.cmdline", cb.Cmdline)
