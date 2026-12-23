@@ -1,0 +1,176 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// TestApplyMetadataOverrides_HCL2Happy covers the HCL2 code path end
+// to end: fetching, header detection, bounded evaluation and cmd map
+// updates. The document has the full set of cloudboot knobs.
+func TestApplyMetadataOverrides_HCL2Happy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `#guest-init
+
+cloudboot {
+  plan    = "registry.example.com/boot/production:latest"
+  target  = "primary"
+  keymap  = "fr-mac"
+  menu    = "0"
+  exit    = "reboot"
+  cmdline = "ip=dhcp console=ttyS0"
+
+  metadata {
+    url   = "https://meta.internal/next"
+    token = "sekrit"
+  }
+}
+
+# guest-init-only attributes init must ignore:
+hostname = "web-01"
+`)
+	}))
+	defer srv.Close()
+
+	cmd := map[string]string{"cloudboot.keymap": "us"}
+	if err := applyMetadataOverrides(srv.URL, cmd); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]string{
+		"cloudboot.plan":           "registry.example.com/boot/production:latest",
+		"cloudboot.target":         "primary",
+		"cloudboot.keymap":         "fr-mac",
+		"cloudboot.menu":           "0",
+		"cloudboot.exit":           "reboot",
+		"cloudboot.cmdline":        "ip=dhcp console=ttyS0",
+		"cloudboot.metadata.url":   "https://meta.internal/next",
+		"cloudboot.metadata.token": "sekrit",
+	}
+	for k, v := range want {
+		if cmd[k] != v {
+			t.Errorf("cmd[%q] = %q, want %q", k, cmd[k], v)
+		}
+	}
+}
+
+// TestApplyMetadataOverrides_HCL2NoBlock is the forward-compat case:
+// a valid HCL2 user-data that holds only guest-init attributes and no
+// cloudboot block. Init logs a no-op and leaves cmd alone.
+func TestApplyMetadataOverrides_HCL2NoBlock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `#guest-init
+
+hostname = "web-01"
+`)
+	}))
+	defer srv.Close()
+	cmd := map[string]string{"cloudboot.plan": "pre-existing"}
+	if err := applyMetadataOverrides(srv.URL, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if cmd["cloudboot.plan"] != "pre-existing" {
+		t.Errorf("plan unexpectedly modified: %q", cmd["cloudboot.plan"])
+	}
+}
+
+// TestApplyMetadataOverrides_HCL2PartialBlock confirms that only the
+// attributes a block carries are written; absent attributes never
+// clear a cmdline knob.
+func TestApplyMetadataOverrides_HCL2PartialBlock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `#guest-init
+
+cloudboot {
+  plan = "registry.example.com/boot/rescue:latest"
+}
+`)
+	}))
+	defer srv.Close()
+	cmd := map[string]string{
+		"cloudboot.plan":   "pre-existing",
+		"cloudboot.keymap": "fr-mac",
+	}
+	if err := applyMetadataOverrides(srv.URL, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if cmd["cloudboot.plan"] != "registry.example.com/boot/rescue:latest" {
+		t.Errorf("plan not overridden: %q", cmd["cloudboot.plan"])
+	}
+	if cmd["cloudboot.keymap"] != "fr-mac" {
+		t.Errorf("keymap wrongly cleared: %q", cmd["cloudboot.keymap"])
+	}
+}
+
+// TestApplyMetadataOverrides_HCL2UnknownKey asserts that strict
+// decoding refuses a typo inside the cloudboot block, so a bad
+// attribute never lands on the machine as a silent miss.
+func TestApplyMetadataOverrides_HCL2UnknownKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `#guest-init
+
+cloudboot {
+  plna = "typo"
+}
+`)
+	}))
+	defer srv.Close()
+	err := applyMetadataOverrides(srv.URL, map[string]string{})
+	if err == nil || !strings.Contains(err.Error(), "plna") {
+		t.Errorf("expected error naming the typo, got %v", err)
+	}
+}
+
+// TestApplyMetadataOverrides_HCL2Locals covers the shared evaluator's
+// locals block: an attribute can be composed from a local, and the
+// composed value lands on the cmdline. This proves init is using the
+// bounded evaluator rather than a naive HCL body walker.
+func TestApplyMetadataOverrides_HCL2Locals(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `#guest-init
+
+locals {
+  registry = "registry.example.com/boot"
+  version  = "6.6"
+}
+
+cloudboot {
+  plan   = "${local.registry}/linux:${local.version}"
+  target = "primary"
+}
+`)
+	}))
+	defer srv.Close()
+	cmd := map[string]string{}
+	if err := applyMetadataOverrides(srv.URL, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if cmd["cloudboot.plan"] != "registry.example.com/boot/linux:6.6" {
+		t.Errorf("plan = %q", cmd["cloudboot.plan"])
+	}
+}
+
+// TestHasHCL2Header asserts the header detection is stable: the
+// #guest-init line with and without trailing whitespace is accepted;
+// other first lines fall through to the JSON path.
+func TestHasHCL2Header(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"#guest-init\nhostname = \"a\"\n", true},
+		{"#guest-init  \n", true},
+		{"#guest-init\r\n", true},
+		{"#guest-init", true},
+		{"{\"cloudboot\": {}}", false},
+		{"#cloud-config\n", false},
+		{"", false},
+	} {
+		if got := hasHCL2Header([]byte(tc.in)); got != tc.want {
+			t.Errorf("hasHCL2Header(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
