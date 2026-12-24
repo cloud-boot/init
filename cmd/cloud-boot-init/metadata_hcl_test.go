@@ -103,6 +103,11 @@ hostname = "web-01"
 			t.Errorf("cmd[%q] = %q, want %q", k, cmd[k], v)
 		}
 	}
+	// The bearer token must never land in the log — stdout, syslog
+	// and the serial console are all readable by anyone on the box.
+	if strings.Contains(logs.String(), "sekrit") {
+		t.Errorf("bearer token leaked to log: %s", logs.String())
+	}
 }
 
 // TestApplyMetadataOverrides_HCL2NoBlock is the forward-compat case:

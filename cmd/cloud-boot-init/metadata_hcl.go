@@ -79,10 +79,10 @@ var errNoCloudbootBlock = errors.New("no cloudboot block")
 
 // applyHCL2UserData decodes body as an HCL2 user-data document and
 // applies its cloudboot block to cmd. A document with no cloudboot
-// block is a no-op (logged, not an error). The absent-block branch
-// goes through the same applyTo call as the present-block one so the
-// nil-presence check is an observable log line, not the sole barrier
-// against a nil pointer dereference.
+// block is a no-op (logged, not an error). The presence check writes
+// an observable log line, and applyTo also no-ops on a nil receiver —
+// two independent guards, each held by a dedicated test, so a mutation
+// on either one surfaces as an assertion FAIL and not a panic trace.
 func applyHCL2UserData(body []byte, cmd map[string]string) error {
 	var doc userData
 	err := hcl2eval.Load(body, &doc, hcl2eval.Options{
@@ -125,6 +125,8 @@ func (cb *cloudbootBlock) applyTo(cmd map[string]string) {
 // the same shape as the JSON path. Empty values are left alone so an
 // absent HCL attribute never clears a cmdline knob (the JSON path has
 // the same behaviour: a missing JSON key never clears a cmd[] entry).
+// Values for secret keys are redacted in the log line so a bearer
+// token never reaches stdout, syslog or the serial console.
 func setOverride(cmd map[string]string, key, v string) {
 	if v == "" {
 		return
@@ -133,8 +135,26 @@ func setOverride(cmd map[string]string, key, v string) {
 	cmd[key] = v
 	switch {
 	case old == "":
-		log.Printf("metadata: %s=%q (was unset)", key, v)
+		log.Printf("metadata: %s=%s (was unset)", key, logValue(key, v))
 	case old != v:
-		log.Printf("metadata: %s=%q (overrides cmdline %q)", key, v, old)
+		log.Printf("metadata: %s=%s (overrides cmdline %s)", key, logValue(key, v), logValue(key, old))
 	}
+}
+
+// isSecretKey reports whether a cmdline knob's value is sensitive and
+// must not be written to the log. Bearer tokens on the metadata
+// endpoint are the only secret today; adding a new secret knob means
+// extending this one predicate.
+func isSecretKey(key string) bool {
+	return strings.HasSuffix(key, ".token")
+}
+
+// logValue renders v for a log line, redacting the value when key is
+// a secret knob. Non-secret values are quoted with %q so the existing
+// log shape is preserved.
+func logValue(key, v string) string {
+	if isSecretKey(key) {
+		return "<redacted>"
+	}
+	return fmt.Sprintf("%q", v)
 }

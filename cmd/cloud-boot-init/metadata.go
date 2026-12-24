@@ -104,9 +104,9 @@ func applyMetadataOverrides(url string, cmd map[string]string) error {
 		old := cmd[full]
 		cmd[full] = v
 		if old == "" {
-			log.Printf("metadata: %s=%q (was unset)", full, v)
+			log.Printf("metadata: %s=%s (was unset)", full, logValue(full, v))
 		} else if old != v {
-			log.Printf("metadata: %s=%q (overrides cmdline %q)", full, v, old)
+			log.Printf("metadata: %s=%s (overrides cmdline %s)", full, logValue(full, v), logValue(full, old))
 		}
 	}
 	return nil
