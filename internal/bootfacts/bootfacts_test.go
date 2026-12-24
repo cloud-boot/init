@@ -1,0 +1,197 @@
+package bootfacts
+
+import (
+	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cloud-boot/init/internal/lldp"
+	"github.com/cloud-boot/init/internal/plan"
+)
+
+func TestBuildAlwaysSetsVersion(t *testing.T) {
+	d := Build(nil, nil, nil, nil, time.Unix(0, 0))
+	if d.Version != "v1" {
+		t.Fatalf("version = %q, want v1", d.Version)
+	}
+	if d.GeneratedAt == "" {
+		t.Fatal("generated_at must be present even on empty input")
+	}
+}
+
+func TestBuildGeneratedAtIsUTCRFC3339(t *testing.T) {
+	d := Build(nil, nil, nil, nil, time.Date(2026, 12, 24, 22, 0, 0, 0, time.FixedZone("CET", 3600)))
+	if !strings.HasSuffix(d.GeneratedAt, "Z") {
+		t.Fatalf("generated_at = %q, want UTC (trailing Z)", d.GeneratedAt)
+	}
+	if _, err := time.Parse(time.RFC3339, d.GeneratedAt); err != nil {
+		t.Fatalf("generated_at = %q is not RFC3339: %v", d.GeneratedAt, err)
+	}
+}
+
+func TestBuildPopulatesFromAllSources(t *testing.T) {
+	_, cidr, err := net.ParseCIDR("10.0.0.42/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := &LeaseInput{
+		Iface:   "eth0",
+		IP:      net.ParseIP("10.0.0.42").To4(),
+		Mask:    cidr.Mask,
+		Gateway: net.ParseIP("10.0.0.1").To4(),
+		DNS:     []net.IP{net.ParseIP("10.0.0.2").To4(), net.ParseIP("10.0.0.3").To4()},
+	}
+	facts := &lldp.Facts{
+		ChassisID:  "aa:bb:cc:dd:ee:ff",
+		PortID:     "xe-0/0/1",
+		SystemName: "tor-7",
+		SystemDesc: "Juniper QFX5120",
+	}
+	cmd := map[string]string{
+		"cloudboot.plan":         "oci://registry.example/plans/ubuntu@sha256:abc",
+		"cloudboot.metadata.url": "https://meta.example/openstack/latest/meta_data.json",
+	}
+	target := &plan.Target{Name: "ubuntu-24.04"}
+
+	d := Build(target, lease, facts, cmd, time.Date(2026, 12, 24, 22, 0, 0, 0, time.UTC))
+	b, err := Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Document
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("round-trip: %v\n%s", err, b)
+	}
+	if got.Target.Name != "ubuntu-24.04" {
+		t.Errorf("target.name = %q", got.Target.Name)
+	}
+	if got.Target.PlanRef != cmd["cloudboot.plan"] {
+		t.Errorf("target.plan_ref = %q", got.Target.PlanRef)
+	}
+	if got.Lease.IP != "10.0.0.42" {
+		t.Errorf("lease.ip = %q", got.Lease.IP)
+	}
+	if got.Lease.Netmask != "255.255.255.0" {
+		t.Errorf("lease.netmask = %q", got.Lease.Netmask)
+	}
+	if got.Lease.CIDR != "10.0.0.42/24" {
+		t.Errorf("lease.cidr = %q", got.Lease.CIDR)
+	}
+	if got.Lease.Gateway != "10.0.0.1" {
+		t.Errorf("lease.gateway = %q", got.Lease.Gateway)
+	}
+	if len(got.Lease.DNS) != 2 || got.Lease.DNS[0] != "10.0.0.2" || got.Lease.DNS[1] != "10.0.0.3" {
+		t.Errorf("lease.dns = %v", got.Lease.DNS)
+	}
+	if got.LLDP == nil || got.LLDP.SystemName != "tor-7" {
+		t.Errorf("lldp = %+v", got.LLDP)
+	}
+	if got.Metadata.SourceURL != cmd["cloudboot.metadata.url"] {
+		t.Errorf("metadata.source_url = %q", got.Metadata.SourceURL)
+	}
+}
+
+// TestBuildNoSecretsBleed asserts the allowlist contract: cmd entries
+// that would trip init's isSecretKey() predicate must never appear in
+// the serialised payload, even when their keys look adjacent to what
+// Build reads (cloudboot.metadata.url vs cloudboot.metadata.token).
+func TestBuildNoSecretsBleed(t *testing.T) {
+	cmd := map[string]string{
+		"cloudboot.plan":                      "oci://r/p@sha256:1",
+		"cloudboot.metadata.url":              "https://meta/latest",
+		"cloudboot.metadata.token":            "SECRET-BEARER-TOKEN",
+		"cloudboot.openstack.app-cred-secret": "SECRET-APP-CRED",
+		"cloudboot.openstack.app-cred-id":     "id-is-not-secret-but-stay-out",
+		"cloudboot.disk.luks-passphrase":      "SECRET-LUKS-PASS",
+		"cloudboot.metadata.password":         "SECRET-PASSWORD",
+		"rd.cloudboot.pass":                   "SECRET-RD-PASS",
+	}
+	d := Build(&plan.Target{Name: "x"}, nil, nil, cmd, time.Unix(0, 0))
+	b, err := Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{
+		"SECRET-BEARER-TOKEN",
+		"SECRET-APP-CRED",
+		"id-is-not-secret-but-stay-out",
+		"SECRET-LUKS-PASS",
+		"SECRET-PASSWORD",
+		"SECRET-RD-PASS",
+	} {
+		if strings.Contains(string(b), needle) {
+			t.Fatalf("%q leaked into boot-facts payload:\n%s", needle, b)
+		}
+	}
+}
+
+func TestMarshalPropagatesEncoderError(t *testing.T) {
+	orig := marshalFn
+	defer func() { marshalFn = orig }()
+	sentinel := errors.New("encoder boom")
+	marshalFn = func(any, string, string) ([]byte, error) {
+		return nil, sentinel
+	}
+	_, err := Marshal(Document{Version: Version})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Marshal err = %v, want %v (guard dropped?)", err, sentinel)
+	}
+}
+
+func TestMarshalRejectsOversized(t *testing.T) {
+	d := Document{
+		Version:  Version,
+		Metadata: Metadata{SourceURL: strings.Repeat("A", MaxBytes+1)},
+	}
+	if _, err := Marshal(d); err == nil {
+		t.Fatalf("want size-cap error for %d-byte url, got nil", MaxBytes+1)
+	}
+}
+
+func TestLLDPOmittedWhenAbsent(t *testing.T) {
+	d := Build(nil, nil, nil, nil, time.Unix(0, 0))
+	b, err := Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"lldp"`) {
+		t.Fatalf("lldp key must be omitted when nil, got:\n%s", b)
+	}
+}
+
+func TestWriteFileRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "boot-facts.json")
+	d := Build(&plan.Target{Name: "t"}, nil, nil, nil, time.Unix(0, 0))
+	if err := WriteFile(path, d); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Document
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("round-trip: %v", err)
+	}
+	if got.Version != Version || got.Target.Name != "t" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestWriteFileRefusesOversized(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "boot-facts.json")
+	d := Document{Version: Version, Metadata: Metadata{SourceURL: strings.Repeat("X", MaxBytes+1)}}
+	if err := WriteFile(path, d); err == nil {
+		t.Fatal("want error for oversized doc")
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatalf("file must not be created on cap failure: %s exists", path)
+	}
+}

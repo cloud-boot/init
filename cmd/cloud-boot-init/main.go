@@ -103,6 +103,7 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/cloud-boot/init/internal/bootfacts"
 	"github.com/cloud-boot/init/internal/cosign"
 	"github.com/cloud-boot/init/internal/kexec"
 	"github.com/cloud-boot/init/internal/lldp"
@@ -213,7 +214,12 @@ func run() error {
 		return fmt.Errorf("cosign: %w", err)
 	}
 
-	target, planDNS, err := resolveTarget(client, cmd, pollLLDP(lldpCh), verifier)
+	// Poll LLDP once, keep the Facts in a local: resolveTarget consumes
+	// the channel by reading it, and the boot-facts writer below wants
+	// the same snapshot — a second poll would race and most likely
+	// return nil (channel drained). nil Facts are fine either way.
+	lldpFacts := pollLLDP(lldpCh)
+	target, planDNS, err := resolveTarget(client, cmd, lldpFacts, verifier)
 	if err != nil {
 		return fmt.Errorf("resolve target: %w", err)
 	}
@@ -281,6 +287,45 @@ func run() error {
 	}
 	if v := cmd["cloudboot.cmdline"]; v != "" {
 		kArgs = v
+	}
+
+	// Fold a JSON snapshot of what init learnt about the host (DHCP
+	// lease, LLDP neighbour, target, metadata URL) into the kexec'd
+	// kernel's initramfs so guest-init can pick it up as its
+	// `cloudboot.*` HCL namespace. Same cpio.gz-concat channel as
+	// apkovl above; file lands at bootfacts.FileName inside the
+	// unpacked initramfs. See cloud-boot/guest-init#11.
+	//
+	// Both boot sinks (rebootSink via ESP stage, kexec direct) consume
+	// iPath AFTER this point, so enriching iPath here reaches both.
+	// Credentials never land in the payload — see bootfacts.Build's
+	// allowlist contract.
+	if iPath != "" {
+		var lease *bootfacts.LeaseInput
+		if netCfg != nil {
+			lease = &bootfacts.LeaseInput{
+				Iface:   netCfg.Iface,
+				IP:      netCfg.Addr.IP,
+				Mask:    netCfg.Addr.Mask,
+				Gateway: netCfg.Gateway,
+				DNS:     netCfg.DNS,
+			}
+		}
+		doc := bootfacts.Build(target, lease, lldpFacts, cmd, time.Now())
+		docPath := filepath.Join(downloadDir, "boot-facts.json")
+		if err := bootfacts.WriteFile(docPath, doc); err != nil {
+			return fmt.Errorf("write boot-facts: %w", err)
+		}
+		bfCpio := filepath.Join(downloadDir, "boot-facts.cpio.gz")
+		if err := wrapAsCpioGz(docPath, bootfacts.FileName, bfCpio); err != nil {
+			return fmt.Errorf("wrap boot-facts: %w", err)
+		}
+		joined := filepath.Join(downloadDir, "initrd.with-facts")
+		if err := concat(joined, iPath, bfCpio); err != nil {
+			return fmt.Errorf("concat boot-facts onto initrd: %w", err)
+		}
+		log.Printf("boot-facts: %s wrapped as %s, concat'd onto initrd", docPath, bfCpio)
+		iPath = joined
 	}
 
 	// Boot sink — kexec is the default (works under QEMU/OVMF +

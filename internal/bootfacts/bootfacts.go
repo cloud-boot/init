@@ -1,0 +1,174 @@
+// Package bootfacts serialises a versioned snapshot of what init learnt
+// about the host (DHCP lease, LLDP neighbour, resolved target, optional
+// metadata pointer) into a JSON document the next kernel's guest-init
+// reads on boot. The document is delivered by the same cpio.gz-concat
+// channel init already uses for the apkovl overlay, and is namespaced
+// at /cloud-boot/boot-facts.json inside the unpacked initramfs.
+//
+// Credentials are NEVER serialised. The package uses an allowlist of
+// fields (not a denylist): only what Build() reads below can land in
+// the output, and no entry of the cmdline map is copied wholesale.
+// See [[cloud-boot/guest-init#11]] for the handoff design.
+package bootfacts
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"time"
+
+	"github.com/cloud-boot/init/internal/lldp"
+	"github.com/cloud-boot/init/internal/plan"
+)
+
+// LeaseInput is the subset of netconf.Config this package serialises.
+// netconf.Config itself is linux-only (AF_PACKET), so bootfacts takes
+// this platform-independent shape instead and the (linux) call site
+// in cmd/cloud-boot-init builds it from netCfg.
+type LeaseInput struct {
+	Iface   string
+	IP      net.IP
+	Mask    net.IPMask
+	Gateway net.IP
+	DNS     []net.IP
+}
+
+// Version is the schema version string carried in every document. A
+// future breaking shape bumps this; guest-init refuses an unknown
+// version rather than best-effort parsing it.
+const Version = "v1"
+
+// FileName is the path inside the kexec'd kernel's initramfs where the
+// document is exposed after the cpio.gz extra piece is unpacked.
+const FileName = "cloud-boot/boot-facts.json"
+
+// MaxBytes caps the JSON document before it is cpio-packed. Boot-facts
+// is a facts payload, not a blob channel; a tight bound matches the
+// bounded-input discipline already shipped on the reader side
+// (hcl2eval.MaxInput) and keeps the next kernel's initramfs lean.
+const MaxBytes = 64 << 10
+
+// Document is the whole payload init writes for guest-init to read.
+type Document struct {
+	Version     string   `json:"version"`
+	GeneratedAt string   `json:"generated_at"`
+	Target      Target   `json:"target"`
+	Lease       Lease    `json:"lease"`
+	LLDP        *LLDP    `json:"lldp,omitempty"`
+	Metadata    Metadata `json:"metadata"`
+}
+
+// Target carries the resolved plan target's identity. plan_digest is
+// deliberately absent in v1; it needs plumbing through the OCI
+// manifest path and is tracked as a follow-up.
+type Target struct {
+	Name    string `json:"name"`
+	PlanRef string `json:"plan_ref,omitempty"`
+}
+
+// Lease captures the L3 settings the next kernel will be booted into.
+// Fields match what cmdlineVars already exposes to the plan.
+type Lease struct {
+	Iface   string   `json:"iface,omitempty"`
+	IP      string   `json:"ip,omitempty"`
+	Netmask string   `json:"netmask,omitempty"`
+	CIDR    string   `json:"cidr,omitempty"`
+	Gateway string   `json:"gateway,omitempty"`
+	DNS     []string `json:"dns,omitempty"`
+}
+
+// LLDP is the decoded subset of the upstream neighbour's LLDPDU. Null
+// in the document when no neighbour frame arrived before resolveTarget.
+type LLDP struct {
+	ChassisID  string `json:"chassis_id,omitempty"`
+	PortID     string `json:"port_id,omitempty"`
+	SystemName string `json:"system_name,omitempty"`
+	SystemDesc string `json:"system_desc,omitempty"`
+}
+
+// Metadata carries only the SOURCE URL of the metadata document (when
+// cloudboot.metadata.url was set). The body itself is deliberately
+// absent: guest-init re-fetches from the URL if it wants the body,
+// which keeps the trust boundary at the network, not at the writer's
+// filesystem.
+type Metadata struct {
+	SourceURL string `json:"source_url,omitempty"`
+}
+
+// Build assembles a Document from init's resolved state at the moment
+// materialize() has returned. Only the allowlisted cmdline keys below
+// are ever read; no entry of cmd is copied wholesale, which keeps
+// bearer tokens, app-cred secrets and LUKS passphrases out of the
+// payload by construction.
+func Build(t *plan.Target, lease *LeaseInput, f *lldp.Facts, cmd map[string]string, now time.Time) Document {
+	d := Document{
+		Version:     Version,
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+	}
+	if t != nil {
+		d.Target.Name = t.Name
+	}
+	if ref := cmd["cloudboot.plan"]; ref != "" {
+		d.Target.PlanRef = ref
+	}
+	if lease != nil {
+		d.Lease.Iface = lease.Iface
+		if lease.IP != nil {
+			d.Lease.IP = lease.IP.String()
+			if len(lease.Mask) > 0 {
+				ones, _ := lease.Mask.Size()
+				d.Lease.CIDR = fmt.Sprintf("%s/%d", d.Lease.IP, ones)
+				if m := lease.Mask; len(m) == 4 {
+					d.Lease.Netmask = fmt.Sprintf("%d.%d.%d.%d", m[0], m[1], m[2], m[3])
+				}
+			}
+		}
+		if lease.Gateway != nil {
+			d.Lease.Gateway = lease.Gateway.String()
+		}
+		for _, ns := range lease.DNS {
+			d.Lease.DNS = append(d.Lease.DNS, ns.String())
+		}
+	}
+	if f != nil {
+		d.LLDP = &LLDP{
+			ChassisID:  f.ChassisID,
+			PortID:     f.PortID,
+			SystemName: f.SystemName,
+			SystemDesc: f.SystemDesc,
+		}
+	}
+	if url := cmd["cloudboot.metadata.url"]; url != "" {
+		d.Metadata.SourceURL = url
+	}
+	return d
+}
+
+// marshalFn is a seam: the exported Marshal propagates its error so
+// callers (and mutsweep) can observe the err != nil guard firing even
+// though json.MarshalIndent is infallible for Document's field set.
+var marshalFn = json.MarshalIndent
+
+// Marshal returns the canonical JSON encoding of d and errors if the
+// result exceeds MaxBytes.
+func Marshal(d Document) ([]byte, error) {
+	b, err := marshalFn(d, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > MaxBytes {
+		return nil, fmt.Errorf("boot-facts: %d bytes exceeds cap %d", len(b), MaxBytes)
+	}
+	return b, nil
+}
+
+// WriteFile writes the JSON document to path with 0644 permissions,
+// enforcing the MaxBytes cap before the write.
+func WriteFile(path string, d Document) error {
+	b, err := Marshal(d)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o644)
+}
