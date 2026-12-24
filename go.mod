@@ -1,8 +1,9 @@
 module github.com/cloud-boot/init
 
-go 1.27.4
+go 1.27.5
 
 require (
+	github.com/cloud-boot/hcl2eval v0.1.1
 	github.com/go-bootloaders/systemd-boot v0.0.0-20261119001142-814f0e971943
 	github.com/go-fde/luks v0.5.2
 	github.com/go-filesystems/btrfs v0.7.4
@@ -23,6 +24,7 @@ require (
 
 require (
 	github.com/agext/levenshtein v1.2.1 // indirect
+	github.com/apparentlymart/go-cidr v1.1.0 // indirect
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
 	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect
 	github.com/go-compressions/blake3 v0.7.2 // indirect
@@ -50,6 +52,7 @@ require (
 	github.com/go-volumes/gpt v0.3.0 // indirect
 	github.com/go-volumes/safeio v0.1.1 // indirect
 	github.com/google/go-cmp v0.6.0 // indirect
+	github.com/hashicorp/go-cty-funcs v0.1.0 // indirect
 	github.com/josharian/native v1.1.0 // indirect
 	github.com/mdlayher/packet v1.1.2 // indirect
 	github.com/mdlayher/socket v0.4.1 // indirect

@@ -92,6 +92,41 @@ func TestApplyMetadataOverrides_HTTPError(t *testing.T) {
 	}
 }
 
+// TestApplyMetadataOverrides_JSONRedactsSecretValues pins the JSON
+// path's override log against the three secret-valued cmdline knobs
+// init exposes today: cloudboot.metadata.token (bearer),
+// cloudboot.openstack.app-cred-secret (Keystone appcred),
+// cloudboot.disk.luks-passphrase (LUKS unlock). The JSON `cloudboot`
+// object accepts arbitrary keys, so any of these can be pushed
+// through the metadata endpoint — the log must redact them.
+func TestApplyMetadataOverrides_JSONRedactsSecretValues(t *testing.T) {
+	logs := captureLog(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"cloudboot":{
+		  "metadata.token":           "tok-bearer-42",
+		  "openstack.app-cred-secret": "ks-secret-7",
+		  "disk.luks-passphrase":     "luks-pass-99",
+		  "target":                   "primary"
+		}}`)
+	}))
+	defer srv.Close()
+
+	cmd := map[string]string{"cloudboot.openstack.app-cred-secret": "old-secret"}
+	if err := applyMetadataOverrides(srv.URL, cmd); err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"tok-bearer-42", "ks-secret-7", "luks-pass-99", "old-secret"} {
+		if strings.Contains(logs.String(), leak) {
+			t.Errorf("secret %q leaked to log: %s", leak, logs.String())
+		}
+	}
+	// Non-secret knob is still visible so operators can audit cmdline
+	// changes — redaction is scoped to secret-shaped keys.
+	if !strings.Contains(logs.String(), `"primary"`) {
+		t.Errorf("non-secret override not logged: %s", logs.String())
+	}
+}
+
 // TestApplyMetadataOverrides_BadJSON returns a parse error rather
 // than crashing or silently swallowing bytes.
 func TestApplyMetadataOverrides_BadJSON(t *testing.T) {

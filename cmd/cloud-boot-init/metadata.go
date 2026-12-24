@@ -22,6 +22,14 @@ package main
 // to point at a richer payload (e.g. OpenStack's user_data when
 // it carries non-cloudboot cloud-init directives alongside ours).
 //
+// Alternative form: if the body's first line is `#guest-init`, the
+// payload is parsed as the HCL2 user-data that guest-init reads and
+// the cloudboot block is looked up there instead. That lets a single
+// user_data carry both the guest-init HCL (hostname, user, file,
+// run, ...) and init's cloudboot knobs, so an operator need not
+// maintain two parallel documents for one instance. See
+// metadata_hcl.go for the HCL2 schema.
+//
 // The override pattern is "metadata wins over cmdline" — the
 // operator pushes a config to the metadata service and the VM
 // picks it up next boot without rebuilding the boot.iso. That's
@@ -77,6 +85,10 @@ func applyMetadataOverrides(url string, cmd map[string]string) error {
 	}
 	log.Printf("metadata: fetched %d bytes from %s", len(body), url)
 
+	if hasHCL2Header(body) {
+		return applyHCL2UserData(body, cmd)
+	}
+
 	var doc struct {
 		Cloudboot map[string]string `json:"cloudboot"`
 	}
@@ -92,9 +104,9 @@ func applyMetadataOverrides(url string, cmd map[string]string) error {
 		old := cmd[full]
 		cmd[full] = v
 		if old == "" {
-			log.Printf("metadata: %s=%q (was unset)", full, v)
+			log.Printf("metadata: %s=%s (was unset)", full, logValue(full, v))
 		} else if old != v {
-			log.Printf("metadata: %s=%q (overrides cmdline %q)", full, v, old)
+			log.Printf("metadata: %s=%s (overrides cmdline %s)", full, logValue(full, v), logValue(full, old))
 		}
 	}
 	return nil
