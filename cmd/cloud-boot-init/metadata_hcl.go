@@ -142,11 +142,27 @@ func setOverride(cmd map[string]string, key, v string) {
 }
 
 // isSecretKey reports whether a cmdline knob's value is sensitive and
-// must not be written to the log. Bearer tokens on the metadata
-// endpoint are the only secret today; adding a new secret knob means
-// extending this one predicate.
+// must not be written to the log. Covers the four secret surfaces
+// init exposes on the cmdline today:
+//   - cloudboot.metadata.token              (bearer, metadata.go:69)
+//   - cloudboot.openstack.app-cred-secret   (Keystone appcred, main.go:178)
+//   - cloudboot.disk.luks-passphrase        (disk_fs_linux.go:87)
+//   - any future *password knob
+//
+// The match is on the trailing word of the key, so hyphenated
+// variants (`app-cred-secret`, `luks-passphrase`) are covered too.
+// Over-redaction of an unrelated knob ending in these words is a log
+// noise hole, not a security hole, so the predicate stays wide.
+// Adding a new secret knob means extending this one predicate.
 func isSecretKey(key string) bool {
-	return strings.HasSuffix(key, ".token")
+	switch {
+	case strings.HasSuffix(key, "token"),
+		strings.HasSuffix(key, "secret"),
+		strings.HasSuffix(key, "passphrase"),
+		strings.HasSuffix(key, "password"):
+		return true
+	}
+	return false
 }
 
 // logValue renders v for a log line, redacting the value when key is
