@@ -46,29 +46,35 @@ func TestWriteCpioEntries_PropagatesParentDirError(t *testing.T) {
 	}
 }
 
-// TestWriteCpioEntries_PropagatesFileEntryError asserts that a failure
-// originating in WriteFile (or the trailing Close) still surfaces to
-// the caller. The two are merged with errors.Join inside
-// writeCpioEntries — no `if err != nil` guard to pin — but the test
-// still exercises the full path and fails if the join is ever reduced
-// to a bare call that drops the error.
+// TestWriteCpioEntries_PropagatesFileEntryError pins the WriteFile
+// guard at writeCpioEntries line 188. Writes 1-8 succeed (two parent
+// dir headers). Write 9 — the first WriteFile byte — fails with a
+// DISTINCT sentinel (io.ErrClosedPipe); any later write (what the
+// trailing cw.Close issues for the cpio trailer) fails with
+// io.ErrShortBuffer. With the guard in place the caller sees the
+// WriteFile error. Without it, WriteFile's error is silently dropped,
+// we fall through to `return cw.Close()`, and the caller sees Close's
+// ErrShortBuffer instead — the assertion errors.Is(err, ErrClosedPipe)
+// && !errors.Is(err, ErrShortBuffer) fails, catching the mutant.
 func TestWriteCpioEntries_PropagatesFileEntryError(t *testing.T) {
-	// Count writes until after both parent-dir headers are through.
-	// WriteDir issues 4 writes per entry (header, name, NUL, pad4);
-	// pad4 may be a no-op, so count the next WriteFile header write
-	// generically: fail only after the 8th write.
 	var n int
 	fw := writerFunc(func(p []byte) (int, error) {
 		n++
-		if n > 8 {
+		if n == 9 {
 			return 0, io.ErrClosedPipe
+		}
+		if n > 9 {
+			return 0, io.ErrShortBuffer
 		}
 		return len(p), nil
 	})
 	cw := cpio.NewWriter(fw)
 	err := writeCpioEntries(cw, "a/b/file.json", []byte("x"))
 	if !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatalf("writeCpioEntries err = %v, want io.ErrClosedPipe", err)
+		t.Fatalf("writeCpioEntries err = %v, want io.ErrClosedPipe (WriteFile)", err)
+	}
+	if errors.Is(err, io.ErrShortBuffer) {
+		t.Fatalf("writeCpioEntries err = %v, got Close's ErrShortBuffer (WriteFile guard dropped)", err)
 	}
 }
 

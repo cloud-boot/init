@@ -155,10 +155,10 @@ func wrapAsCpioGz(srcPath, dstName, outPath string) error {
 // writeCpioGzArchive writes a single-file gzipped cpio archive to w,
 // with a directory entry for every parent of dstName before the file
 // entry. Split out from wrapAsCpioGz so the writer is injectable.
-// errors.Join rather than an `if err != nil` guard: cw wraps gz which
-// buffers, so writeCpioEntries only ever surfaces an error at gz.Close
-// in the production path — a guard there would be an unreachable site
-// mutsweep could delete without any test noticing.
+// errors.Join rather than a guard: gzip.NewWriter buffers, so a
+// writeCpioEntries failure is only visible as a backend-writer error
+// surfacing at gz.Close in the production path — an entries guard here
+// would be a mutsweep-unkillable site, so we bind both results flat.
 func writeCpioGzArchive(w io.Writer, dstName string, data []byte) error {
 	gz := gzip.NewWriter(w)
 	return errors.Join(
@@ -175,14 +175,10 @@ func writeCpioGzArchive(w io.Writer, dstName string, data []byte) error {
 // entry fails silently with ENOENT — the file never materialises.
 // Factored out (and taking a *cpio.Writer rather than an io.Writer)
 // so a test can wrap a failing io.Writer with cpio.NewWriter directly:
-// in production cw wraps a gzip.Writer, which buffers and only surfaces
-// a write error at its own Close. Only the WriteDir guard has an
-// independently-observable failure mode (a per-parent test with
-// onceFailWriter); the WriteFile and Close errors are merged with
-// errors.Join rather than guarded, since cpio.Writer has no sticky
-// error and a failing WriteFile followed by Close both fail identically
-// against the same writer, which would leave a WriteFile guard
-// undetectable by any test.
+// WriteDir, WriteFile and Close each get their own guard, and each is
+// pinned by a dedicated test that fails writes at a distinct index
+// with a distinct sentinel error so a dropped guard would surface the
+// wrong error and fail the test.
 func writeCpioEntries(cw *cpio.Writer, dstName string, data []byte) error {
 	for i := 1; i < len(dstName); i++ {
 		if dstName[i] != '/' {
@@ -192,10 +188,10 @@ func writeCpioEntries(cw *cpio.Writer, dstName string, data []byte) error {
 			return err
 		}
 	}
-	return errors.Join(
-		cw.WriteFile(cpio.Header{Name: dstName, Mode: 0o100000 | 0o644}, data),
-		cw.Close(),
-	)
+	if err := cw.WriteFile(cpio.Header{Name: dstName, Mode: 0o100000 | 0o644}, data); err != nil {
+		return err
+	}
+	return cw.Close()
 }
 
 // concat appends each src file's bytes to dst in order. Used to glue a
