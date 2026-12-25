@@ -243,6 +243,40 @@ func TestWrapAsCpioGz_RootFileEmitsNoDir(t *testing.T) {
 	}
 }
 
+// TestWrapAsCpioGz_ReadSrcFails pins the os.ReadFile guard: without it,
+// a missing source file would still fall through to os.Create and a
+// gzipped stream of zero bytes would be written to outPath, hiding the
+// broken OCI blob behind an empty archive.
+func TestWrapAsCpioGz_ReadSrcFails(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.cpio.gz")
+	if err := wrapAsCpioGz(filepath.Join(dir, "missing"), "x", out); err == nil {
+		t.Fatal("expected read error from missing source")
+	}
+}
+
+// TestWrapAsCpioGz_CreateOutFails pins the os.Create guard. Without it,
+// a nil *os.File reaches writeCpioGzArchive — but it does NOT panic:
+// (*os.File).Write on nil returns os.ErrInvalid (Go stdlib checkValid),
+// so a bare err != nil assertion would pass against a downstream
+// ErrInvalid and miss the lost guard. The test also asserts that the
+// returned error is NOT os.ErrInvalid: with the guard in place, the
+// caller sees the real create error; without it, they see ErrInvalid.
+func TestWrapAsCpioGz_CreateOutFails(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.json")
+	if err := os.WriteFile(src, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := wrapAsCpioGz(src, "x", filepath.Join(dir, "no", "such", "out.cpio.gz"))
+	if err == nil {
+		t.Fatal("expected create error from non-existent parent dir")
+	}
+	if errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("got os.ErrInvalid (guard removed, nil *File leaked), want create error: %v", err)
+	}
+}
+
 func TestConcat(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a")
