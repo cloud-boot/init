@@ -175,10 +175,12 @@ func writeCpioGzArchive(w io.Writer, dstName string, data []byte) error {
 // entry fails silently with ENOENT — the file never materialises.
 // Factored out (and taking a *cpio.Writer rather than an io.Writer)
 // so a test can wrap a failing io.Writer with cpio.NewWriter directly:
-// WriteDir, WriteFile and Close each get their own guard, and each is
-// pinned by a dedicated test that fails writes at a distinct index
-// with a distinct sentinel error so a dropped guard would surface the
-// wrong error and fail the test.
+// WriteDir and WriteFile each have a dedicated error-propagation test
+// that fails writes at a distinct index with a distinct sentinel error
+// so a dropped guard would surface the wrong error and fail the test.
+// The trailing cw.Close is covered indirectly — a swallowed Close
+// error would produce a malformed stream that
+// TestWrapAsCpioGz_EmitsParentDirs detects when it gunzips the output.
 func writeCpioEntries(cw *cpio.Writer, dstName string, data []byte) error {
 	for i := 1; i < len(dstName); i++ {
 		if dstName[i] != '/' {
@@ -188,7 +190,13 @@ func writeCpioEntries(cw *cpio.Writer, dstName string, data []byte) error {
 			return err
 		}
 	}
-	if err := cw.WriteFile(cpio.Header{Name: dstName, Mode: 0o100000 | 0o644}, data); err != nil {
+	// 0o600: the delivered initramfs file is persisted to the ESP by
+	// the rebootSink path (menu_reboot_sink_linux.go), and boot-facts
+	// may name a metadata URL whose host or scheme is sensitive. Root
+	// is the only reader in a single-tenant initramfs, so no caller
+	// needs world-read. (Keeping apkovl at the same mode is deliberate
+	// — Alpine's init reads it as PID 1.)
+	if err := cw.WriteFile(cpio.Header{Name: dstName, Mode: 0o100000 | 0o600}, data); err != nil {
 		return err
 	}
 	return cw.Close()

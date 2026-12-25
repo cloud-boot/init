@@ -141,25 +141,34 @@ func Build(t *plan.Target, lease *LeaseInput, f *lldp.Facts, cmd map[string]stri
 		}
 	}
 	if raw := cmd["cloudboot.metadata.url"]; raw != "" {
-		d.Metadata.SourceURL = scrubUserinfo(raw)
+		d.Metadata.SourceURL = scrubCredentials(raw)
 	}
 	return d
 }
 
-// scrubUserinfo strips any `user:password@` segment from a URL so that
-// an operator who pasted credentials into a cloudboot.* URL cannot
-// bleed them through the boot-facts payload on disk (mode 0o600, but
-// still readable by anything running as root in the next kernel).
-// A non-URL string is returned unchanged.
-func scrubUserinfo(raw string) string {
+// scrubCredentials returns raw with any credential-bearing component
+// removed: user:password@ userinfo, the query string (tokens, signed
+// URLs), and the fragment (some providers smuggle bearer tokens
+// there). The metadata URL is the documented LUKS-passphrase channel
+// (see cmd/cloud-boot-init/disk_luks_linux.go), so any part of it may
+// in practice carry a credential.
+//
+// Fails CLOSED: on url.Parse error, or on a URL without a scheme (a
+// bare `user:pass@host` parses with Opaque set and User lost), the
+// input is dropped entirely rather than written through. The
+// boot-facts document is persisted to the ESP via the rebootSink
+// path, so a fail-open path would bleed credentials onto disk.
+func scrubCredentials(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return raw
+		return ""
 	}
-	if u.User == nil {
-		return raw
+	if u.Scheme == "" || u.Host == "" {
+		return ""
 	}
 	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
 	return u.String()
 }
 

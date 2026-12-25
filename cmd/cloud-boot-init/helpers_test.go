@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -357,6 +358,59 @@ func TestReadCmdline_Default(t *testing.T) {
 	// linux test runners it does. Either result is fine — we only want to hit
 	// the code path.
 	_, _ = readCmdline()
+}
+
+// TestWrapAsCpioGz_FileEntryIs0600 pins the file-entry mode at 0o600
+// in the newc cpio header. The boot-facts document is copied to the
+// ESP by the rebootSink path (menu_reboot_sink_linux.go), so a
+// regression to 0o644 would publish a potentially-sensitive metadata
+// URL world-readable alongside the EFI binary. The test parses the
+// header's 8-byte ASCII-hex mode field directly rather than depending
+// on an external cpio reader.
+func TestWrapAsCpioGz_FileEntryIs0600(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	if err := os.WriteFile(src, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.cpio.gz")
+	if err := wrapAsCpioGz(src, "apkovl.tar.gz", out); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameIdx := bytes.Index(raw, []byte("apkovl.tar.gz\x00"))
+	if nameIdx < 110 {
+		t.Fatalf("name offset %d too close to start for a 110-byte newc header", nameIdx)
+	}
+	hdrStart := nameIdx - 110
+	if got := string(raw[hdrStart : hdrStart+6]); got != "070701" {
+		t.Fatalf("no newc magic at %d (got %q), header walk-back is wrong", hdrStart, got)
+	}
+	// newc header layout: 6-byte magic, then 13 × 8-byte ASCII hex fields
+	// (ino, mode, uid, gid, nlink, mtime, filesize, …). Mode is the 2nd
+	// field, at offset 6 + 1*8 = 14.
+	modeHex := string(raw[hdrStart+14 : hdrStart+22])
+	mode, err := strconv.ParseUint(modeHex, 16, 32)
+	if err != nil {
+		t.Fatalf("mode field %q not hex: %v", modeHex, err)
+	}
+	const want uint64 = 0o100000 | 0o600
+	if mode != want {
+		t.Errorf("file entry mode = %#o, want %#o (0600 — matches the scratch file at bootfacts.go WriteFile and keeps the delivered file root-only on the ESP)",
+			mode, want)
+	}
 }
 
 func TestSanitize_OrderIndependent(t *testing.T) {
