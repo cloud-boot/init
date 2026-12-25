@@ -146,6 +146,12 @@ func Build(t *plan.Target, lease *LeaseInput, f *lldp.Facts, cmd map[string]stri
 	return d
 }
 
+// parseURLFn is a seam: url.Parse is close to infallible for the
+// shapes init sees on the kernel cmdline, so a test that wants to
+// assert the err != nil branch of scrubCredentials substitutes this.
+// See marshalFn below for the same pattern around json.MarshalIndent.
+var parseURLFn = url.Parse
+
 // scrubCredentials returns raw with any credential-bearing component
 // removed: user:password@ userinfo, the query string (tokens, signed
 // URLs), and the fragment (some providers smuggle bearer tokens
@@ -159,7 +165,7 @@ func Build(t *plan.Target, lease *LeaseInput, f *lldp.Facts, cmd map[string]stri
 // boot-facts document is persisted to the ESP via the rebootSink
 // path, so a fail-open path would bleed credentials onto disk.
 func scrubCredentials(raw string) string {
-	u, err := url.Parse(raw)
+	u, err := parseURLFn(raw)
 	if err != nil {
 		return ""
 	}

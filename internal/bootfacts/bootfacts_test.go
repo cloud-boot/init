@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,6 +144,23 @@ func TestMarshalPropagatesEncoderError(t *testing.T) {
 	}
 }
 
+func TestScrubCredentialsFailsClosedOnParseError(t *testing.T) {
+	// Seam test: force parseURLFn to return a non-nil URL together
+	// with an error. If the err != nil guard in scrubCredentials is
+	// removed, the function would fall through, strip userinfo on the
+	// seeded URL and return a non-empty string, which this test
+	// catches by assertion (not by the panic that a bare nil u would
+	// trigger at u.Scheme below).
+	saved := parseURLFn
+	defer func() { parseURLFn = saved }()
+	parseURLFn = func(string) (*url.URL, error) {
+		return &url.URL{Scheme: "https", Host: "meta.example", Path: "/latest"}, errors.New("forced parse error")
+	}
+	if got := scrubCredentials("anything"); got != "" {
+		t.Fatalf("scrubCredentials with forced parse error = %q, want empty (fail-closed)", got)
+	}
+}
+
 // TestBuildStripsCredentialsFromMetadataURL asserts that a pasted
 // user:password@ segment is dropped from cloudboot.metadata.url before
 // the URL lands in the on-disk boot-facts document.
@@ -227,7 +245,6 @@ func TestScrubCredentialsPreservesClean(t *testing.T) {
 		t.Errorf("scrubCredentials(%q) = %q, want unchanged", in, got)
 	}
 }
-
 func TestMarshalRejectsOversized(t *testing.T) {
 	d := Document{
 		Version:  Version,
