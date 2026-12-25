@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -101,6 +104,81 @@ func TestModeOrDefault(t *testing.T) {
 	}
 	if got := modeOrDefault("v", "def"); got != "v" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// TestWrapAsCpioGz_EmitsParentDirs asserts that wrapAsCpioGz writes a
+// directory entry for every slash-separated parent of dstName BEFORE
+// writing the file entry. Without the parent dirs the Linux initramfs
+// extractor fails the O_CREAT with ENOENT and the file never lands.
+// The entry name appears verbatim (NUL-terminated) in the uncompressed
+// cpio stream, so index-comparison is enough; no cpio parser needed.
+func TestWrapAsCpioGz_EmitsParentDirs(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.json")
+	if err := os.WriteFile(src, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.cpio.gz")
+	if err := wrapAsCpioGz(src, "a/b/file.json", out); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxA := bytes.Index(raw, []byte("a\x00"))
+	idxAB := bytes.Index(raw, []byte("a/b\x00"))
+	idxFile := bytes.Index(raw, []byte("a/b/file.json\x00"))
+	if idxA < 0 || idxAB < 0 || idxFile < 0 {
+		t.Fatalf("missing entries: a=%d a/b=%d file=%d", idxA, idxAB, idxFile)
+	}
+	if !(idxA < idxAB && idxAB < idxFile) {
+		t.Errorf("entry order wrong: a=%d a/b=%d file=%d (dirs must precede file)",
+			idxA, idxAB, idxFile)
+	}
+}
+
+// TestWrapAsCpioGz_RootFileEmitsNoDir covers the apkovl-style call
+// site (dstName with no slash): no directory entry is emitted, the
+// file lands at initramfs root, and the stream still gunzips cleanly.
+func TestWrapAsCpioGz_RootFileEmitsNoDir(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	if err := os.WriteFile(src, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.cpio.gz")
+	if err := wrapAsCpioGz(src, "apkovl.tar.gz", out); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte("apkovl.tar.gz\x00")) {
+		t.Fatalf("file entry missing in root-level wrap")
+	}
+	if !bytes.Contains(raw, []byte("payload")) {
+		t.Fatalf("payload bytes missing in root-level wrap")
 	}
 }
 

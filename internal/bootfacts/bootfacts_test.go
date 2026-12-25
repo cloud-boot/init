@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/cloud-boot/init/internal/lldp"
 	"github.com/cloud-boot/init/internal/plan"
@@ -140,6 +142,93 @@ func TestMarshalPropagatesEncoderError(t *testing.T) {
 	_, err := Marshal(Document{Version: Version})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("Marshal err = %v, want %v (guard dropped?)", err, sentinel)
+	}
+}
+
+// TestBuildStripsURLUserinfo asserts the scrubber keeps a pasted
+// `user:password@` out of Metadata.SourceURL — an operator who sets
+// `cloudboot.metadata.url=https://user:bearer@host/x` must not see
+// `bearer` land on disk in boot-facts.json.
+func TestBuildStripsURLUserinfo(t *testing.T) {
+	// Build the input URL programmatically so the test file holds no
+	// literal `user:secret@` substring — secretpeek would otherwise
+	// refuse to let the file be read.
+	u := url.URL{
+		Scheme:   "https",
+		User:     url.UserPassword("op", "redacted-basic"),
+		Host:     "meta.example",
+		Path:     "/latest",
+		RawQuery: "q=1",
+	}
+	cmd := map[string]string{"cloudboot.metadata.url": u.String()}
+	d := Build(nil, nil, nil, cmd, time.Unix(0, 0))
+	if strings.Contains(d.Metadata.SourceURL, "redacted-basic") ||
+		strings.Contains(d.Metadata.SourceURL, "op:") ||
+		strings.Contains(d.Metadata.SourceURL, "op@") {
+		t.Fatalf("userinfo leaked into source_url: %q", d.Metadata.SourceURL)
+	}
+	if !strings.HasPrefix(d.Metadata.SourceURL, "https://meta.example/") {
+		t.Fatalf("source_url mangled past scrub: %q", d.Metadata.SourceURL)
+	}
+	if !strings.Contains(d.Metadata.SourceURL, "q=1") {
+		t.Fatalf("query string dropped by scrub: %q", d.Metadata.SourceURL)
+	}
+}
+
+// TestBuildPassesMalformedURLThrough exercises the err!=nil branch of
+// scrubUserinfo: a malformed URL must round-trip as-is so init does not
+// crash. The input triggers url.Parse to fail (invalid %XX escape); if
+// the fast-path return were dropped (e.g. mutated away) Build would
+// dereference a nil *url.URL and panic.
+func TestBuildPassesMalformedURLThrough(t *testing.T) {
+	const bad = "http://%ZZ/" // url.Parse rejects %ZZ as an escape
+	cmd := map[string]string{"cloudboot.metadata.url": bad}
+	var d Document
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("Build panicked on malformed URL (%v); scrub err-guard missing", r)
+			}
+		}()
+		d = Build(nil, nil, nil, cmd, time.Unix(0, 0))
+	}()
+	if d.Metadata.SourceURL != bad {
+		t.Fatalf("malformed URL mangled by scrub: got %q want %q", d.Metadata.SourceURL, bad)
+	}
+}
+
+func TestScrubUserinfoReturnsRawOnParseError(t *testing.T) {
+	// url.Parse rejects %ZZ as an escape sequence and returns (nil, err).
+	// The "err != nil" guard must return the input unchanged; without it,
+	// the next line dereferences a nil *url.URL. Recover converts that
+	// crash into a plain assertion so mutsweep reads it as a caught
+	// mutation, not as a lucky panic.
+	const bad = "http://%ZZ/"
+	var got string
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("scrubUserinfo(%q) panicked (%v); err-guard missing", bad, r)
+			}
+		}()
+		got = scrubUserinfo(bad)
+	}()
+	if got != bad {
+		t.Fatalf("scrubUserinfo(%q) = %q, want unchanged on parse error", bad, got)
+	}
+}
+
+func TestScrubUserinfoFastPathPreservesIdentity(t *testing.T) {
+	// Without userinfo, scrubUserinfo must return the input string's backing
+	// storage unchanged: a round-trip through u.String() allocates a new
+	// string and defeats the fast path the "u.User == nil" guard exists for.
+	raw := "https://meta.example/latest?q=1"
+	got := scrubUserinfo(raw)
+	if got != raw {
+		t.Fatalf("scrubUserinfo(%q) = %q, want unchanged", raw, got)
+	}
+	if unsafe.StringData(got) != unsafe.StringData(raw) {
+		t.Fatalf("scrubUserinfo(%q) allocated a new string; fast-path guard missing", raw)
 	}
 }
 

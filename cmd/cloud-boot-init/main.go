@@ -299,33 +299,16 @@ func run() error {
 	// Both boot sinks (rebootSink via ESP stage, kexec direct) consume
 	// iPath AFTER this point, so enriching iPath here reaches both.
 	// Credentials never land in the payload — see bootfacts.Build's
-	// allowlist contract.
+	// allowlist contract. On any error we log and keep going: boot-facts
+	// is a nice-to-have enrichment (guest-init tolerates its absence)
+	// and must not take the host off the air, same policy as the
+	// keystone and metadata branches above.
 	if iPath != "" {
-		var lease *bootfacts.LeaseInput
-		if netCfg != nil {
-			lease = &bootfacts.LeaseInput{
-				Iface:   netCfg.Iface,
-				IP:      netCfg.Addr.IP,
-				Mask:    netCfg.Addr.Mask,
-				Gateway: netCfg.Gateway,
-				DNS:     netCfg.DNS,
-			}
+		if joined, err := injectBootFacts(target, netCfg, lldpFacts, cmd, downloadDir, iPath); err != nil {
+			log.Printf("boot-facts: %v (continuing without enrichment)", err)
+		} else {
+			iPath = joined
 		}
-		doc := bootfacts.Build(target, lease, lldpFacts, cmd, time.Now())
-		docPath := filepath.Join(downloadDir, "boot-facts.json")
-		if err := bootfacts.WriteFile(docPath, doc); err != nil {
-			return fmt.Errorf("write boot-facts: %w", err)
-		}
-		bfCpio := filepath.Join(downloadDir, "boot-facts.cpio.gz")
-		if err := wrapAsCpioGz(docPath, bootfacts.FileName, bfCpio); err != nil {
-			return fmt.Errorf("wrap boot-facts: %w", err)
-		}
-		joined := filepath.Join(downloadDir, "initrd.with-facts")
-		if err := concat(joined, iPath, bfCpio); err != nil {
-			return fmt.Errorf("concat boot-facts onto initrd: %w", err)
-		}
-		log.Printf("boot-facts: %s wrapped as %s, concat'd onto initrd", docPath, bfCpio)
-		iPath = joined
 	}
 
 	// Boot sink — kexec is the default (works under QEMU/OVMF +
@@ -352,6 +335,39 @@ func run() error {
 	default:
 		return fmt.Errorf("unknown cloudboot.exit=%q (want \"kexec\" or \"reboot\")", cmd["cloudboot.exit"])
 	}
+}
+
+// injectBootFacts writes the boot-facts JSON for guest-init, wraps it as a
+// cpio.gz entry and concats it onto iPath. On success it returns the path to
+// the enriched initrd; on error the caller logs and keeps using iPath, so a
+// failure here never takes the host off the air (same policy as the keystone
+// and metadata branches in run()).
+func injectBootFacts(target *plan.Target, netCfg *netconf.Config, lldpFacts *lldp.Facts, cmd map[string]string, downloadDir, iPath string) (string, error) {
+	var lease *bootfacts.LeaseInput
+	if netCfg != nil {
+		lease = &bootfacts.LeaseInput{
+			Iface:   netCfg.Iface,
+			IP:      netCfg.Addr.IP,
+			Mask:    netCfg.Addr.Mask,
+			Gateway: netCfg.Gateway,
+			DNS:     netCfg.DNS,
+		}
+	}
+	doc := bootfacts.Build(target, lease, lldpFacts, cmd, time.Now())
+	docPath := filepath.Join(downloadDir, "boot-facts.json")
+	if err := bootfacts.WriteFile(docPath, doc); err != nil {
+		return "", fmt.Errorf("write boot-facts: %w", err)
+	}
+	bfCpio := filepath.Join(downloadDir, "boot-facts.cpio.gz")
+	if err := wrapAsCpioGz(docPath, bootfacts.FileName, bfCpio); err != nil {
+		return "", fmt.Errorf("wrap boot-facts: %w", err)
+	}
+	joined := filepath.Join(downloadDir, "initrd.with-facts")
+	if err := concat(joined, iPath, bfCpio); err != nil {
+		return "", fmt.Errorf("concat boot-facts onto initrd: %w", err)
+	}
+	log.Printf("boot-facts: %s wrapped as %s, concat'd onto initrd", docPath, bfCpio)
+	return joined, nil
 }
 
 func newClient(cmd map[string]string) *oci.Client {

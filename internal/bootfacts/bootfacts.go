@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"time"
 
@@ -139,10 +140,27 @@ func Build(t *plan.Target, lease *LeaseInput, f *lldp.Facts, cmd map[string]stri
 			SystemDesc: f.SystemDesc,
 		}
 	}
-	if url := cmd["cloudboot.metadata.url"]; url != "" {
-		d.Metadata.SourceURL = url
+	if raw := cmd["cloudboot.metadata.url"]; raw != "" {
+		d.Metadata.SourceURL = scrubUserinfo(raw)
 	}
 	return d
+}
+
+// scrubUserinfo strips any `user:password@` segment from a URL so that
+// an operator who pasted credentials into a cloudboot.* URL cannot
+// bleed them through the boot-facts payload on disk (mode 0o600, but
+// still readable by anything running as root in the next kernel).
+// A non-URL string is returned unchanged.
+func scrubUserinfo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }
 
 // marshalFn is a seam: the exported Marshal propagates its error so
@@ -163,12 +181,13 @@ func Marshal(d Document) ([]byte, error) {
 	return b, nil
 }
 
-// WriteFile writes the JSON document to path with 0644 permissions,
-// enforcing the MaxBytes cap before the write.
+// WriteFile writes the JSON document to path with 0600 permissions
+// (root-only; the next kernel's initramfs is single-tenant), enforcing
+// the MaxBytes cap before the write.
 func WriteFile(path string, d Document) error {
 	b, err := Marshal(d)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	return os.WriteFile(path, b, 0o600)
 }

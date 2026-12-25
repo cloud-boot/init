@@ -150,6 +150,21 @@ func wrapAsCpioGz(srcPath, dstName, outPath string) error {
 	defer f.Close()
 	gz := gzip.NewWriter(f)
 	cw := cpio.NewWriter(gz)
+	// Emit a directory entry for every parent of dstName. The Linux
+	// initramfs populator (init/initramfs.c do_name) opens file entries
+	// with O_CREAT, which does NOT mkdir missing parents, so a dstName
+	// like "cloud-boot/boot-facts.json" without a prior "cloud-boot"
+	// entry fails silently with ENOENT — the file never materialises.
+	// The round-trip test at pkg/cpio_test.go emits WriteDir("etc")
+	// before WriteFile("etc/hello") for the same reason.
+	for i := 1; i < len(dstName); i++ {
+		if dstName[i] != '/' {
+			continue
+		}
+		if err := cw.WriteDir(dstName[:i], 0o755); err != nil {
+			return err
+		}
+	}
 	if err := cw.WriteFile(cpio.Header{Name: dstName, Mode: 0o100000 | 0o644}, data); err != nil {
 		return err
 	}
