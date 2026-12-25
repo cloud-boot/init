@@ -12,8 +12,69 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cloud-boot/init/pkg/cpio"
 	"github.com/cloud-boot/init/pkg/oci"
 )
+
+// onceFailWriter fails only on its first Write and then accepts every
+// subsequent one. Used to nail the parent-dir error guard of
+// writeCpioEntries: on the first WriteDir the cpio header write hits
+// the failure, and only a surviving `if err != nil { return err }`
+// stops the loop before a later Write succeeds and masks the problem.
+type onceFailWriter struct {
+	failed bool
+	err    error
+}
+
+func (w *onceFailWriter) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+// TestWriteCpioEntries_PropagatesParentDirError pins the guard at the
+// WriteDir call: without it, the second parent-dir write and the
+// trailing WriteFile both succeed under onceFailWriter, swallowing the
+// earlier error. With it, io.ErrShortWrite is returned straight away.
+func TestWriteCpioEntries_PropagatesParentDirError(t *testing.T) {
+	cw := cpio.NewWriter(&onceFailWriter{err: io.ErrShortWrite})
+	err := writeCpioEntries(cw, "a/b/file.json", []byte("x"))
+	if !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("writeCpioEntries err = %v, want io.ErrShortWrite", err)
+	}
+}
+
+// TestWriteCpioEntries_PropagatesFileEntryError asserts that a failure
+// originating in WriteFile (or the trailing Close) still surfaces to
+// the caller. The two are merged with errors.Join inside
+// writeCpioEntries — no `if err != nil` guard to pin — but the test
+// still exercises the full path and fails if the join is ever reduced
+// to a bare call that drops the error.
+func TestWriteCpioEntries_PropagatesFileEntryError(t *testing.T) {
+	// Count writes until after both parent-dir headers are through.
+	// WriteDir issues 4 writes per entry (header, name, NUL, pad4);
+	// pad4 may be a no-op, so count the next WriteFile header write
+	// generically: fail only after the 8th write.
+	var n int
+	fw := writerFunc(func(p []byte) (int, error) {
+		n++
+		if n > 8 {
+			return 0, io.ErrClosedPipe
+		}
+		return len(p), nil
+	})
+	cw := cpio.NewWriter(fw)
+	err := writeCpioEntries(cw, "a/b/file.json", []byte("x"))
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("writeCpioEntries err = %v, want io.ErrClosedPipe", err)
+	}
+}
+
+type writerFunc func(p []byte) (int, error)
+
+func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
 
 func TestSplitCmdline(t *testing.T) {
 	in := `console=ttyS0  ip="dhcp,ipv4" quiet ` + "\tloglevel=3\n"
