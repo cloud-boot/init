@@ -123,6 +123,11 @@ func TestInvalidURLIsAnError(t *testing.T) {
 	}
 	for name, op := range ops {
 		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("panicked instead of returning an error: %v", p)
+				}
+			}()
 			// The cause, not just any error: a dial failure on the
 			// closed port would otherwise pass for the refusal.
 			if err := op(); err == nil || !strings.Contains(err.Error(), "invalid URL escape") {
