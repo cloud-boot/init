@@ -43,10 +43,10 @@ func CheckRedirect(req *http.Request, via []*http.Request) error {
 // for downloading the blob.
 func Do(c *http.Client, req *http.Request) (*http.Response, error) {
 	resp, err := c.Do(req)
-	if err != nil {
-		return nil, withoutQuery(err)
+	if err == nil {
+		return resp, nil
 	}
-	return resp, nil
+	return nil, withoutQuery(err)
 }
 
 // withoutQuery strips the query from the URL err prints. The cause stays
@@ -58,7 +58,7 @@ func withoutQuery(err error) error {
 	ue.URL, _, _ = strings.Cut(ue.URL, "?")
 	// net/http quotes a Location it cannot parse, query included, in an error
 	// that has no type.
-	if strings.HasPrefix(ue.Err.Error(), "failed to parse Location header") {
+	if strings.HasPrefix(fmt.Sprint(ue.Err), "failed to parse Location header") {
 		ue.Err = errors.New("the redirect's Location is no valid URL")
 	}
 	return ue
