@@ -17,7 +17,7 @@ import (
 
 // TestInjectBootFacts_HappyPath exercises the full injectBootFacts
 // pipeline on a temp directory: writes boot-facts.json, wraps it as
-// a cpio.gz, concats it onto an initrd stub, and returns the enriched
+// a cpio.gz, appends it to an initrd stub, and returns the enriched
 // initrd path. Nil netCfg and lldpFacts are the degraded-boot path
 // bootfacts.Build already handles, so the test uses those.
 func TestInjectBootFacts_HappyPath(t *testing.T) {
@@ -36,9 +36,9 @@ func TestInjectBootFacts_HappyPath(t *testing.T) {
 		t.Fatalf("read joined: %v", err)
 	}
 	// The original initrd comes first, unchanged; the archive follows it.
-	tail, ok := bytes.CutPrefix(got, []byte("ORIG"))
+	tail, ok := bytes.CutPrefix(got, []byte("ORIG\x00\x00\x00\x00"))
 	if !ok {
-		t.Fatal("joined does not start with the original initrd")
+		t.Fatal("joined does not start with the original initrd and 4 zeros")
 	}
 	gz, err := gzip.NewReader(bytes.NewReader(tail))
 	if err != nil {
@@ -112,22 +112,19 @@ func TestInjectBootFacts_WrapError(t *testing.T) {
 	}
 }
 
-// TestInjectBootFacts_ConcatError pins the concat guard at main.go.
-// A directory pre-created at the initrd.with-facts path makes os.Create
-// inside concat fail after wrapAsCpioGz has already produced the archive.
+// TestInjectBootFacts_ConcatError pins the appendPiece guard at main.go. A
+// directory as the initrd cannot be opened for writing, which fails after
+// wrapAsCpioGz has already produced the archive.
 func TestInjectBootFacts_ConcatError(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "initrd.with-facts"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	iPath := filepath.Join(dir, "initrd")
-	if err := os.WriteFile(iPath, []byte("ORIG"), 0o600); err != nil {
+	if err := os.Mkdir(iPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	target := &plan.Target{Name: "node-42"}
 	_, err := injectBootFacts(target, nil, nil, map[string]string{}, dir, iPath)
 	if err == nil {
-		t.Fatal("expected error from concat when its dst path is a directory")
+		t.Fatal("expected error from appendPiece when the initrd is a directory")
 	}
 	if !strings.Contains(err.Error(), "concat boot-facts") {
 		t.Fatalf("err = %v, want wrap prefix \"concat boot-facts\"", err)

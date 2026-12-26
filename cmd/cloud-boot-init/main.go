@@ -338,8 +338,9 @@ func run() error {
 }
 
 // injectBootFacts writes the boot-facts JSON for guest-init, wraps it as a
-// cpio.gz entry and concats it onto iPath. On success it returns the path to
-// the enriched initrd; on error the caller logs and keeps using iPath, so a
+// cpio.gz entry and appends it to the file iPath. On success it returns the
+// path to the enriched initrd, which is iPath; on error iPath holds what it
+// held before, and the caller logs and keeps using it, so a
 // failure here never takes the host off the air (same policy as the keystone
 // and metadata branches in run()).
 func injectBootFacts(target *plan.Target, netCfg *netconf.Config, lldpFacts *lldp.Facts, cmd map[string]string, downloadDir, iPath string) (string, error) {
@@ -362,12 +363,11 @@ func injectBootFacts(target *plan.Target, netCfg *netconf.Config, lldpFacts *lld
 	if err := wrapAsCpioGz(docPath, bootfacts.FileName, bfCpio); err != nil {
 		return "", fmt.Errorf("wrap boot-facts: %w", err)
 	}
-	joined := filepath.Join(downloadDir, "initrd.with-facts")
-	if err := concat(joined, iPath, bfCpio); err != nil {
+	if err := appendPiece(iPath, bfCpio); err != nil {
 		return "", fmt.Errorf("concat boot-facts onto initrd: %w", err)
 	}
-	log.Printf("boot-facts: %s wrapped as %s, concat'd onto initrd", docPath, bfCpio)
-	return joined, nil
+	log.Printf("boot-facts: %s wrapped as %s, appended to initrd", docPath, bfCpio)
+	return iPath, nil
 }
 
 func newClient(cmd map[string]string) *oci.Client {
@@ -1026,6 +1026,13 @@ func materialize(c *oci.Client, t *plan.Target, insecure bool, netCfg *netconf.C
 		if err := concat(final, pieces...); err != nil {
 			return "", "", "", fmt.Errorf("concat initrd extras: %w", err)
 		}
+		// The pieces are on the same tmpfs, and the kexec load needs that
+		// memory next. A layer that is both kernel and initrd is one file.
+		for _, p := range pieces {
+			if p != k {
+				os.Remove(p)
+			}
+		}
 	}
 	cmdline = t.Cmdline
 	if cmdline == "" {
@@ -1363,7 +1370,7 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			f, err := os.Create(path)
+			f, err := createPrivate(path)
 			if err != nil {
 				errs[i] = fmt.Errorf("%s: create: %w", label, err)
 				return

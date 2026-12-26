@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"io"
@@ -131,6 +132,12 @@ func modeOrDefault(v, def string) string {
 	return v
 }
 
+// createPrivate is os.Create for a file only root may read: an initrd ends
+// up holding the boot facts, which are 0600 themselves.
+func createPrivate(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+}
+
 // wrapAsCpioGz packs a single file (srcPath, exposed as dstName) into
 // a gzipped newc-cpio archive at outPath. Used to fold the apkovl blob
 // into the kexec'd initramfs as `/apkovl.tar.gz`, so Alpine's init
@@ -144,7 +151,7 @@ func wrapAsCpioGz(srcPath, dstName, outPath string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.Create(outPath)
+	f, err := createPrivate(outPath)
 	if err != nil {
 		return err
 	}
@@ -197,14 +204,15 @@ func writeCpioEntries(cw *cpio.Writer, dstName string, data []byte) error {
 	return cw.Close()
 }
 
-// concat appends each src file's bytes to dst in order. Used to glue a
-// modules cpio.gz onto the initrd before kexec — the Linux kernel
-// transparently handles a stream of concatenated gzipped cpio archives.
+// concat writes the src archives to dst in order, separated as addPiece
+// describes. Used to glue a modules cpio.gz onto the initrd before kexec —
+// the Linux kernel unpacks a stream of concatenated cpio archives, each of
+// them compressed or not.
 //
 // On failure dst is removed: it lives on a tmpfs, and after an ENOSPC a
 // truncated initrd copy would hold the memory the kexec load needs next.
 func concat(dst string, srcs ...string) (retErr error) {
-	out, err := os.Create(dst)
+	out, err := createPrivate(dst)
 	if err != nil {
 		return err
 	}
@@ -215,17 +223,53 @@ func concat(dst string, srcs ...string) (retErr error) {
 		}
 	}()
 	for _, s := range srcs {
-		in, err := os.Open(s)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(out, in)
-		in.Close()
-		if err != nil {
+		if err := addPiece(out, s); err != nil {
 			return err
 		}
 	}
 	// The deferred Close covers the error paths; here its error counts,
 	// since dst is about to be booted.
 	return out.Close()
+}
+
+// appendPiece adds the archive src to the end of the existing initrd dst,
+// in place: a second copy of the initrd would take as much tmpfs memory
+// again. On failure dst is cut back to what it held.
+func appendPiece(dst, src string) error {
+	out, err := os.OpenFile(dst, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(addPiece(out, src), out.Close())
+}
+
+// addPiece writes the archive src at the end of out. Between it and what
+// out already holds go zeros: up to a multiple of 4, then 4 more. The
+// kernel (unpack_to_rootfs in init/initramfs.c) skips zeros between
+// archives, and needs both parts:
+//   - an uncompressed cpio is only recognised at a multiple of 4, and
+//     anything but zeros up to the next multiple of 4 after one is "broken
+//     padding", which ends the unpacking;
+//   - the decoder of a legacy lz4 archive (lz4 -l) takes the next 4 bytes
+//     as the size of another chunk, and stops only if that size is 0.
+//
+// On failure out is cut back to the size it had.
+func addPiece(out *os.File, src string) error {
+	size, err := out.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	var zeros []byte
+	if size > 0 {
+		zeros = make([]byte, (4-size%4)%4+4)
+	}
+	if _, err := io.Copy(out, io.MultiReader(bytes.NewReader(zeros), in)); err != nil {
+		return errors.Join(err, out.Truncate(size))
+	}
+	return nil
 }

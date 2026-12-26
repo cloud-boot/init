@@ -321,8 +321,71 @@ func TestConcat(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(dst)
-	if string(got) != "AABB" {
-		t.Errorf("dst = %q", got)
+	if want := "AA\x00\x00" + "\x00\x00\x00\x00" + "BB"; string(got) != want {
+		t.Errorf("dst = %q, want %q", got, want)
+	}
+	if fi, err := os.Stat(dst); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("dst = %v, %v, want mode 0600", fi, err)
+	}
+}
+
+// TestAppendPiece_Padding: the next archive starts at a multiple of 4, with
+// at least 4 zeros right after the previous one; the first needs neither.
+func TestAppendPiece_Padding(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src")
+	if err := os.WriteFile(src, []byte("0707"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for size, zeros := range []int{0, 7, 6, 5, 4, 7} {
+		dst := filepath.Join(t.TempDir(), "dst")
+		before := strings.Repeat("A", size)
+		if err := os.WriteFile(dst, []byte(before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := appendPiece(dst, src); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := before + strings.Repeat("\x00", zeros) + "0707"; string(got) != want {
+			t.Errorf("after %d bytes: %q, want %q", size, got, want)
+		}
+	}
+}
+
+// TestAppendPiece_Errors: the error is the one of the step that failed, and
+// dst still holds exactly what it held.
+func TestAppendPiece_Errors(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "dst")
+	missing := filepath.Join(dir, "missing")
+	if err := os.WriteFile(dst, []byte("AA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := appendPiece(missing, dst); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing dst: err = %v, want ErrNotExist", err)
+	}
+	if err := appendPiece(dst, missing); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing src: err = %v, want ErrNotExist", err)
+	}
+	// A directory opens but cannot be read, so the zeros are already written.
+	if err := appendPiece(dst, dir); err == nil {
+		t.Error("a directory as src was accepted")
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "AA" {
+		t.Errorf("dst = %q, %v, want it unchanged", got, err)
+	}
+
+	closed, err := os.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	if err := addPiece(closed, missing); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("closed out: err = %v, want ErrClosed", err)
 	}
 }
 
