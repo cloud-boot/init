@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/cloud-boot/init/internal/lldp"
@@ -63,6 +64,10 @@ type Document struct {
 // Target carries the resolved plan target's identity. plan_digest is
 // deliberately absent in v1; it needs plumbing through the OCI
 // manifest path and is tracked as a follow-up.
+//
+// plan_ref names the plan the target was actually picked from: the
+// innermost subplan after a jump, the absolute initramfs path for the
+// embedded plan, absent when booting a bare cloudboot.image=.
 type Target struct {
 	Name    string `json:"name"`
 	PlanRef string `json:"plan_ref,omitempty"`
@@ -109,9 +114,7 @@ func Build(t *plan.Target, lease *LeaseInput, f *lldp.Facts, cmd map[string]stri
 	}
 	if t != nil {
 		d.Target.Name = t.Name
-	}
-	if ref := cmd["cloudboot.plan"]; ref != "" {
-		d.Target.PlanRef = ref
+		d.Target.PlanRef = scrubPlanRef(t.PlanRef)
 	}
 	if lease != nil {
 		d.Lease.Iface = lease.Iface
@@ -176,6 +179,22 @@ func scrubCredentials(raw string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+// scrubPlanRef applies scrubCredentials to a plan reference. OCI refs
+// usually carry no scheme, which scrubCredentials drops, so one is lent
+// for the parse and taken back after. An absolute path (the plan baked
+// into the initramfs) is kept: it has no host, so oci.ParseRef could
+// never have fetched it as a remote ref.
+func scrubPlanRef(ref string) string {
+	if strings.HasPrefix(ref, "/") {
+		return ref
+	}
+	if strings.Contains(ref, "://") {
+		return scrubCredentials(ref)
+	}
+	const lent = "https://"
+	return strings.TrimPrefix(scrubCredentials(lent+ref), lent)
 }
 
 // marshalFn is a seam: the exported Marshal propagates its error so

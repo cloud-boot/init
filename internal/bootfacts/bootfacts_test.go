@@ -57,7 +57,7 @@ func TestBuildPopulatesFromAllSources(t *testing.T) {
 		"cloudboot.plan":         "oci://registry.example/plans/ubuntu@sha256:abc",
 		"cloudboot.metadata.url": "https://meta.example/openstack/latest/meta_data.json",
 	}
-	target := &plan.Target{Name: "ubuntu-24.04"}
+	target := &plan.Target{Name: "ubuntu-24.04", PlanRef: cmd["cloudboot.plan"]}
 
 	d := Build(target, lease, facts, cmd, time.Date(2026, 12, 24, 22, 0, 0, 0, time.UTC))
 	b, err := Marshal(d)

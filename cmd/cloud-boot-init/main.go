@@ -437,7 +437,9 @@ func verifyManifest(v *cosign.Verifier, c *oci.Client, ref *oci.Ref, mode string
 // works even before the network is up (the targets it references
 // can still pull artifacts from a registry — only the plan
 // document itself is local).
-const embeddedPlanPath = "/etc/cloud-boot/plan.hcl"
+//
+// A var rather than a const so tests can point it at a temp file.
+var embeddedPlanPath = "/etc/cloud-boot/plan.hcl"
 
 // maxSubplanDepth caps the chained-plan recursion depth. A target
 // with subplan="<oci-ref>" causes init to fetch + decode the
@@ -465,23 +467,29 @@ const maxSubplanDepth = 8
 // facts (may be nil) is exposed to plan expressions as the "lldp"
 // variable. v (may be nil) verifies cosign signatures over the plan
 // manifest.
+//
+// The returned Target's PlanRef names the plan it was picked from: the
+// innermost subplan after a jump, embeddedPlanPath for the baked-in plan,
+// empty for the legacy image mode, which has no plan.
 func resolveTarget(c *oci.Client, cmd map[string]string, facts *lldp.Facts, v *cosign.Verifier) (*plan.Target, []string, error) {
 	// First, get the initial plan bytes from one of three
 	// sources (in priority order). Then run target selection
 	// in a loop so subplan targets unwrap into their nested
 	// plan automatically.
 	var hclBytes []byte
-	var planName string
+	var planName, planRef string
 	var err error
 	switch {
 	case cmd["cloudboot.plan"] != "":
-		hclBytes, err = pullPlanFromOCI(c, cmd["cloudboot.plan"], cmd, v)
+		planRef = cmd["cloudboot.plan"]
+		hclBytes, err = pullPlanFromOCI(c, planRef, cmd, v)
 		planName = "plan.hcl"
 	default:
 		if b, e := os.ReadFile(embeddedPlanPath); e == nil {
 			log.Printf("plan: using embedded %s (%d bytes)", embeddedPlanPath, len(b))
 			hclBytes = b
 			planName = embeddedPlanPath
+			planRef = embeddedPlanPath
 		} else if imgRef := cmd["cloudboot.image"]; imgRef != "" {
 			return &plan.Target{Name: "legacy-image", Index: imgRef}, nil, nil
 		} else {
@@ -505,6 +513,7 @@ func resolveTarget(c *oci.Client, cmd map[string]string, facts *lldp.Facts, v *c
 			dns = planDNS
 		}
 		if t.Subplan == "" {
+			t.PlanRef = planRef
 			return t, dns, nil
 		}
 		// Pick was a subplan target — fetch its referenced plan
@@ -519,6 +528,7 @@ func resolveTarget(c *oci.Client, cmd map[string]string, facts *lldp.Facts, v *c
 			return nil, nil, fmt.Errorf("subplan %s: %w", t.Subplan, err)
 		}
 		planName = "subplan.hcl"
+		planRef = t.Subplan
 		// Clear cloudboot.target so the inner plan re-prompts.
 		delete(cmd, "cloudboot.target")
 	}
