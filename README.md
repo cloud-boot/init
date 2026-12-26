@@ -318,9 +318,6 @@ chosen target with the plan it came from, and the metadata URL.
 - **When it is absent**: disk targets, disk mode, and targets without an
   initrd get no document. A failure to write it is logged and the boot goes on
   without it, so a reader must tolerate its absence.
-- **Legacy lz4 initrds** (`lz4 -l`): the kernel's decoder reads whatever
-  follows such an archive as more lz4 data, so nothing appended to it is
-  unpacked, boot facts included. Recompress such an initrd with gzip.
 - **Credentials**: the metadata URL and the plan reference lose their
   userinfo, query and fragment. Their *path* is kept, so do not put a secret
   in it (`https://host/<token>/user-data`): it would be readable by the
@@ -442,9 +439,10 @@ but rooted at `lib/modules/<release>/`.)
 ## How modules end up on the booted kernel
 
 `kexec_file_load(2)` accepts a single initrd FD. The Linux early-init code
-handles **concatenated gzipped cpio archives** natively (each terminated by
-its own `TRAILER!!!` entry). cloud-boot-init therefore appends `modules.cpio.gz`
-to the downloaded initrd byte-for-byte before kexec'ing.
+handles **concatenated cpio archives**, compressed or not, natively (each
+terminated by its own `TRAILER!!!` entry). cloud-boot-init therefore appends
+`modules.cpio.gz` to the downloaded initrd before kexec'ing, after 4 to 7 zero
+bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
 
 ## Security notes
 
