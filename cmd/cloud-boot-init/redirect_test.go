@@ -33,3 +33,24 @@ func TestSecretsStayEncrypted(t *testing.T) {
 		t.Errorf("%d request(s) sent over http", received)
 	}
 }
+
+// TestTransportErrors_NoQuery: the URL a redirect leads to can hold a
+// signature, and these errors end up on the console.
+func TestTransportErrors_NoQuery(t *testing.T) {
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, closed.URL+"/store?sig=hunter2", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	_, keystone := fetchKeystoneToken(srv.URL, "id", "x")
+	metadata := applyMetadataOverrides(srv.URL, map[string]string{})
+	for name, err := range map[string]error{"keystone": keystone, "metadata": metadata} {
+		if err == nil || !strings.Contains(err.Error(), closed.URL+"/store") {
+			t.Errorf("%s: err = %v, want the URL that failed", name, err)
+		} else if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: the error prints the query: %v", name, err)
+		}
+	}
+}

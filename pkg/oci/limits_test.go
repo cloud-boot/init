@@ -164,6 +164,20 @@ func TestErrStatus_NoQuery(t *testing.T) {
 	}
 }
 
+func TestFetchBearer_ErrorHasNoQuery(t *testing.T) {
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, closed.URL+"/store?sig=hunter2", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	_, err := NewClient().fetchBearer(`Bearer realm="`+srv.URL+`"`, "http")
+	wantErr(t, err, closed.URL+"/store")
+	if err != nil && strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("the error prints the query: %v", err)
+	}
+}
+
 // TestFetchBearer_CredentialsStayEncrypted: an https registry cannot have the
 // password sent in clear by naming an http token server.
 func TestFetchBearer_CredentialsStayEncrypted(t *testing.T) {

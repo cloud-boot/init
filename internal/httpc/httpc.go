@@ -39,8 +39,9 @@ func CheckRedirect(req *http.Request, via []*http.Request) error {
 }
 
 // Do sends req through c. The URL in its error is the one that failed, after
-// any redirect, without its query: that of a blob store is a signature, good
-// for downloading the blob.
+// any redirect, reduced to its scheme, host and path: the query of a blob store
+// is a signature, good for downloading the blob, and a Location can carry a
+// password.
 func Do(c *http.Client, req *http.Request) (*http.Response, error) {
 	resp, err := c.Do(req)
 	if err == nil {
@@ -49,13 +50,17 @@ func Do(c *http.Client, req *http.Request) (*http.Response, error) {
 	return nil, withoutQuery(err)
 }
 
-// withoutQuery strips the query from the URL err prints. The cause stays
-// reachable by errors.Is and errors.As.
+// withoutQuery keeps only the scheme, host and path of the URL err prints. The
+// cause stays reachable by errors.Is and errors.As.
 func withoutQuery(err error) error {
 	// net/http documents that every error of Do is a *url.Error.
 	ue := &url.Error{Op: "HTTP request", Err: err}
 	_ = errors.As(err, &ue)
-	ue.URL, _, _ = strings.Cut(ue.URL, "?")
+	u, perr := url.Parse(ue.URL)
+	if perr != nil {
+		u = &url.URL{} // nothing in it can be told apart from a secret
+	}
+	ue.URL = (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
 	// net/http quotes a Location it cannot parse, query included, in an error
 	// that has no type.
 	if strings.HasPrefix(fmt.Sprint(ue.Err), "failed to parse Location header") {

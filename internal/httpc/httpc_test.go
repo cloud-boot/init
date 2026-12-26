@@ -155,3 +155,32 @@ func TestDo_ErrorHasNoQuery(t *testing.T) {
 		}
 	}
 }
+
+// TestDo_ErrorHasNoUserinfo: when a redirect is refused, net/http prints its
+// Location as the server wrote it, password included.
+func TestDo_ErrorHasNoUserinfo(t *testing.T) {
+	var to string
+	var hits int
+	srv := server(t, true, 302, &to, &hits)
+	// The same host name, or net/http drops the header and nothing is refused.
+	host := srv.Listener.Addr().String()
+	to = (&url.URL{Scheme: "http", User: url.UserPassword("robot", "hunter2"), Host: host, Path: "/store"}).String()
+	c := New(10 * time.Second)
+	c.Transport = srv.Client().Transport
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/start", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer x")
+	_, err = Do(c, req)
+	if err == nil || !strings.Contains(err.Error(), `"http://`+host+`/store": redirected from https`) {
+		t.Errorf("err = %v, want a refusal that prints the URL without userinfo", err)
+	}
+}
+
+func TestWithoutQuery_UnparsableURL(t *testing.T) {
+	err := withoutQuery(&url.Error{Op: "Get", URL: "http://reg.example/%zz?sig=hunter2", Err: io.EOF})
+	if strings.Contains(err.Error(), "hunter2") || !errors.Is(err, io.EOF) {
+		t.Errorf("err = %v, want the cause and nothing of the URL", err)
+	}
+}

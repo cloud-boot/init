@@ -468,10 +468,15 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   that holds a Cosign key, only the registries its command line names receive
   them: see [below](#which-registries-receive-the-credentials).
 - A redirect from HTTPS to `http` is refused when following it would repeat
-  credentials: those of the registry, the metadata token, or the OpenStack
-  application credential. This includes a registry that redirects its blobs to
-  an `http` port of the same host name. To an unrelated host name, a registry's
-  credentials are not repeated and the redirect is followed.
+  credentials: those of the registry, the token it hands out (to anonymous
+  clients too), the metadata token, or the OpenStack application credential.
+  This includes a registry that redirects its blobs to `http` on the same host
+  name or a subdomain of it. To any other host name, a registry's credentials
+  are not repeated and the redirect is followed.
+- A redirect from HTTPS to `http` that repeats no credentials is followed, so
+  metadata fetched without a token can end up read over `http`. That document
+  can set any `cloudboot.*` setting: use a metadata server that does not
+  redirect to `http`.
 - Trust comes from the CA bundle Go's `crypto/x509` finds at the standard
   paths; ship `/etc/ssl/certs/ca-certificates.crt` in the initramfs if you
   use a private CA.
