@@ -86,7 +86,7 @@ func ParseRef(s string) (*Ref, error) {
 		return nil, fmt.Errorf("missing repository in %q", s)
 	}
 	host, rest := s[:slash], s[slash+1:]
-	if strings.HasPrefix(host, "localhost") || strings.HasPrefix(host, "127.0.0.1") {
+	if isLocalHost(host) {
 		if !strings.HasPrefix(s, "https") {
 			scheme = "http"
 		}
@@ -100,6 +100,16 @@ func ParseRef(s string) (*Ref, error) {
 		repo, ref = rest[:i], rest[i+1:]
 	}
 	return &Ref{Scheme: scheme, Host: host, Repo: repo, Reference: ref}, nil
+}
+
+// isLocalHost reports whether host is exactly localhost or 127.0.0.1, with
+// or without a numeric port. Those two are fetched over plain HTTP, so a
+// name that merely starts the same way ("localhost.example.net",
+// "127.0.0.1.example.net", "localhost:x@example.net") must not match.
+func isLocalHost(host string) bool {
+	name, port, _ := strings.Cut(host, ":")
+	return (name == "localhost" || name == "127.0.0.1") &&
+		strings.Trim(port, "0123456789") == ""
 }
 
 func (r *Ref) base() string { return fmt.Sprintf("%s://%s/v2/%s", r.Scheme, r.Host, r.Repo) }
@@ -246,9 +256,7 @@ func (c *Client) DescribeManifest(ref *Ref) (ocispec.Descriptor, error) {
 
 func (c *Client) fetchManifestRaw(ref *Ref) (raw []byte, contentType string, err error) {
 	u := ref.base() + "/manifests/" + ref.Reference
-	req, _ := http.NewRequest("GET", u, nil)
-	req.Header.Set("Accept", manifestAccept)
-	resp, err := c.do(ref, req)
+	resp, err := c.send(ref, "GET", u, http.Header{"Accept": {manifestAccept}}, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -284,8 +292,7 @@ func isIndex(raw []byte, contentType string) bool {
 // PullBlob streams a blob into w and verifies the digest.
 func (c *Client) PullBlob(ref *Ref, d digest.Digest, w io.Writer) (int64, error) {
 	u := ref.base() + "/blobs/" + d.String()
-	req, _ := http.NewRequest("GET", u, nil)
-	resp, err := c.do(ref, req)
+	resp, err := c.send(ref, "GET", u, nil, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -313,8 +320,7 @@ func (c *Client) PushBlob(ref *Ref, data []byte) (digest.Digest, error) {
 		return d, nil
 	}
 	// 1) initiate
-	req, _ := http.NewRequest("POST", ref.base()+"/blobs/uploads/", nil)
-	resp, err := c.do(ref, req)
+	resp, err := c.send(ref, "POST", ref.base()+"/blobs/uploads/", nil, nil)
 	if err != nil {
 		return "", err
 	}
@@ -337,10 +343,8 @@ func (c *Client) PushBlob(ref *Ref, data []byte) (digest.Digest, error) {
 	q := put.Query()
 	q.Set("digest", d.String())
 	put.RawQuery = q.Encode()
-	req, _ = http.NewRequest("PUT", put.String(), bytes.NewReader(data))
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.ContentLength = int64(len(data))
-	resp, err = c.do(ref, req)
+	resp, err = c.send(ref, "PUT", put.String(),
+		http.Header{"Content-Type": {"application/octet-stream"}}, bytes.NewReader(data))
 	if err != nil {
 		return "", err
 	}
@@ -352,8 +356,7 @@ func (c *Client) PushBlob(ref *Ref, data []byte) (digest.Digest, error) {
 }
 
 func (c *Client) headBlob(ref *Ref, d digest.Digest) (bool, error) {
-	req, _ := http.NewRequest("HEAD", ref.base()+"/blobs/"+d.String(), nil)
-	resp, err := c.do(ref, req)
+	resp, err := c.send(ref, "HEAD", ref.base()+"/blobs/"+d.String(), nil, nil)
 	if err != nil {
 		return false, err
 	}
@@ -380,10 +383,8 @@ func (c *Client) PushIndex(ref *Ref, idx *ocispec.Index) (digest.Digest, error) 
 }
 
 func (c *Client) putManifest(ref *Ref, raw []byte, mediaType string) (digest.Digest, error) {
-	req, _ := http.NewRequest("PUT", ref.base()+"/manifests/"+ref.Reference, bytes.NewReader(raw))
-	req.Header.Set("Content-Type", mediaType)
-	req.ContentLength = int64(len(raw))
-	resp, err := c.do(ref, req)
+	resp, err := c.send(ref, "PUT", ref.base()+"/manifests/"+ref.Reference,
+		http.Header{"Content-Type": {mediaType}}, bytes.NewReader(raw))
 	if err != nil {
 		return "", err
 	}
@@ -392,6 +393,23 @@ func (c *Client) putManifest(ref *Ref, raw []byte, mediaType string) (digest.Dig
 		return "", errStatus(resp)
 	}
 	return digest.FromBytes(raw), nil
+}
+
+// send builds a request and hands it to do. Every registry request goes
+// through here, so a reference that does not form a valid URL (a stray
+// "%zz", a control character) is one error to the caller: the request is
+// nil then, and using it would panic, which in PID 1 is a kernel panic.
+//
+// http.NewRequest sets ContentLength and GetBody from a *bytes.Reader.
+func (c *Client) send(ref *Ref, method, u string, header http.Header, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequest(method, u, body)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	return c.do(ref, req)
 }
 
 // do issues req against the resolved endpoints of ref.Host in RFC 2782
@@ -540,7 +558,9 @@ func (c *Client) fetchBearer(chal string) (string, error) {
 		q.Set("scope", s)
 	}
 	u.RawQuery = q.Encode()
-	req, _ := http.NewRequest("GET", u.String(), nil)
+	// Built from the URL already parsed above: rendering it and parsing it
+	// again would only add an error that cannot be told from the first.
+	req := &http.Request{Method: "GET", URL: u, Header: http.Header{}}
 	if c.Username != "" || c.Password != "" {
 		req.SetBasicAuth(c.Username, c.Password)
 	}

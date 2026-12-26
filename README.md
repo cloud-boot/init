@@ -233,7 +233,7 @@ of scope for cloud-boot.
 | `cloudboot.image=<ref>`     | OCI ref of a single all-in-one image (legacy) |
 | `cloudboot.target=<name>`   | Plan target selector |
 | `cloudboot.cmdline=<text>`  | Override the cmdline for the chained kernel (OCI or disk mode) |
-| `cloudboot.insecure=1`      | Allow plain HTTP for the plan reference |
+| `cloudboot.insecure=1`      | Allow plain HTTP for the plan reference. Without it, HTTPS is used unless the reference starts with `http://` or its host is exactly `localhost` or `127.0.0.1` (any port). |
 | `cloudboot.lldp=0`          | Disable LLDP listen + transmit |
 | `cloudboot.lldp.wait=<dur>` | LLDP receive timeout (default `10s`) |
 | `cloudboot.lldp.tx=0`       | Disable LLDP transmit only |
