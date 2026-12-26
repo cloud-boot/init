@@ -154,7 +154,7 @@ func TestScrubCredentialsFailsClosedOnParseError(t *testing.T) {
 	saved := parseURLFn
 	defer func() { parseURLFn = saved }()
 	parseURLFn = func(string) (*url.URL, error) {
-		return &url.URL{Scheme: "https", Host: "meta.example", Path: "/latest"}, errors.New("forced parse error")
+		return &url.URL{Scheme: "https", User: url.User("alice"), Host: "meta.example", Path: "/latest"}, errors.New("forced parse error")
 	}
 	if got := scrubCredentials("anything"); got != "" {
 		t.Fatalf("scrubCredentials with forced parse error = %q, want empty (fail-closed)", got)
