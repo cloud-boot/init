@@ -42,6 +42,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/cloud-boot/init/internal/httpc"
 )
 
 // keystoneAuthRequest mirrors the JSON body Keystone v3 expects on
@@ -90,8 +92,7 @@ func fetchKeystoneToken(authURL, acID, acSecret string) (string, error) {
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set("Accept", "application/json")
-	c := &http.Client{Timeout: 15 * time.Second}
-	resp, err := c.Do(hreq)
+	resp, err := httpc.Do(httpc.New(15*time.Second), hreq)
 	if err != nil {
 		return "", fmt.Errorf("POST %s: %w", url, err)
 	}

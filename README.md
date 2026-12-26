@@ -467,6 +467,11 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   to an `http` token server named by a registry reached over HTTPS. On an image
   that holds a Cosign key, only the registries its command line names receive
   them: see [below](#which-registries-receive-the-credentials).
+- A redirect from HTTPS to `http` is refused when following it would repeat
+  credentials: those of the registry, the metadata token, or the OpenStack
+  application credential. This includes a registry that redirects its blobs to
+  an `http` port of the same host name. To an unrelated host name, a registry's
+  credentials are not repeated and the redirect is followed.
 - Trust comes from the CA bundle Go's `crypto/x509` finds at the standard
   paths; ship `/etc/ssl/certs/ca-certificates.crt` in the initramfs if you
   use a private CA.
@@ -507,9 +512,9 @@ target "primary" {
 }
 ```
 
-When a key is present, init logs a warning for each artifact the chosen target
-names by tag, `cloudboot.image=` included: no signature covers what the
-registry serves for it. It still boots it.
+When a key is present, and unless `cloudboot.cosign=off`, init logs a warning
+for each artifact the chosen target names by tag, `cloudboot.image=` included:
+no signature covers what the registry serves for it. It still boots it.
 
 A signature says that the holder of the key signed this manifest. It does not
 say which repository or tag the manifest belongs to, nor that it is the latest:

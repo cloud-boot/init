@@ -200,6 +200,51 @@ func TestFetchBearer_CredentialsStayEncrypted(t *testing.T) {
 	}
 }
 
+// TestClient_CredentialsStayEncrypted: whichever way an https registry points
+// at an http server, that server gets no credentials.
+func TestClient_CredentialsStayEncrypted(t *testing.T) {
+	received := 0
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
+	defer plain.Close()
+	// Set per case: the realm the registry names, and where it redirects.
+	var realm, blob string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, password, _ := r.BasicAuth()
+		switch {
+		case r.URL.Path == "/token":
+			http.Redirect(w, r, plain.URL+"/token", http.StatusTemporaryRedirect)
+		case r.URL.Path == "/good-token":
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		case realm != "" && password != "":
+			w.Header().Set("Www-Authenticate", `Bearer realm="`+realm+`"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			http.Redirect(w, r, blob, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+	for _, tc := range []struct{ name, realm string }{
+		{"blob", ""},
+		{"blob, once a token is obtained", srv.URL + "/good-token"},
+		{"realm in http", plain.URL + "/token"},
+		{"realm in https that redirects", srv.URL + "/token"},
+	} {
+		realm, blob, received = tc.realm, plain.URL+"/blob?sig=hunter2", 0
+		c := NewClient()
+		c.HTTP.Transport = srv.Client().Transport
+		c.Username, c.Password = "robot", "x"
+		_, err := c.PullBlob(newRefForServer(t, srv, "r", "tag"), testDigest, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "the credentials are not sent there") {
+			t.Errorf("%s: err = %v, want a refusal", tc.name, err)
+		} else if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: the error prints the query: %v", tc.name, err)
+		}
+		if received != 0 {
+			t.Errorf("%s: %d request(s) sent over http", tc.name, received)
+		}
+	}
+}
+
 func TestPullDescriptor_Empty(t *testing.T) {
 	ref, _ := serveBytes(t, nil)
 	desc := ocispec.Descriptor{Digest: testDigest}
