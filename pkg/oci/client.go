@@ -67,7 +67,15 @@ type Ref struct {
 // ParseRef parses "registry.example.com/path/to/repo:tag" or "@digest".
 // http:// or https:// can be explicit; otherwise https is assumed
 // unless host is localhost or 127.0.0.1.
+//
+// A leading "/" is refused: it is a local path, never a registry. Without
+// this, "/x://127.0.0.1/r:t" would parse with scheme "/x", which the
+// localhost rule (or cloudboot.insecure=1) then replaces with a working
+// one. internal/bootfacts relies on it to keep absolute paths verbatim.
 func ParseRef(s string) (*Ref, error) {
+	if strings.HasPrefix(s, "/") {
+		return nil, errors.New("image reference starts with \"/\": a local path, not a registry")
+	}
 	scheme := "https"
 	if i := strings.Index(s, "://"); i >= 0 {
 		scheme = s[:i]

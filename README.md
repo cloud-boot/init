@@ -308,6 +308,25 @@ target "primary" {
 }
 ```
 
+## Boot facts for the next kernel
+
+Before kexec (or the reboot sink), `cloud-boot-init` appends one JSON
+document to the target's initrd, at `/cloud-boot/boot-facts.json` (mode
+0600). It records what init learnt: the DHCP lease, the LLDP neighbour, the
+chosen target with the plan it came from, and the metadata URL.
+
+- **When it is absent**: disk targets, disk mode, and targets without an
+  initrd get no document. A failure to write it is logged and the boot goes on
+  without it, so a reader must tolerate its absence.
+- **Legacy lz4 initrds** (`lz4 -l`): the kernel's decoder reads whatever
+  follows such an archive as more lz4 data, so nothing appended to it is
+  unpacked, boot facts included. Recompress such an initrd with gzip.
+- **Credentials**: the metadata URL and the plan reference lose their
+  userinfo, query and fragment. Their *path* is kept, so do not put a secret
+  in it (`https://host/<token>/user-data`): it would be readable by the
+  booted system and, with `cloudboot.exit=reboot`, stored on the ESP.
+- **LLDP strings are untrusted**: they come from an unauthenticated frame.
+
 ## High availability via DNS SRV
 
 Any OCI reference whose host portion matches the RFC 2782 service-name shape
