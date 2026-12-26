@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -235,6 +236,51 @@ func TestWriter_SymlinkHeaderError(t *testing.T) {
 	w := NewWriter(&limitWriter{n: 0})
 	if err := w.WriteSymlink("l", "t", 0o777); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// TestWriter_Limits: a value the format or the kernel cannot carry is refused
+// before a byte is written, and the largest accepted one round-trips.
+func TestWriter_Limits(t *testing.T) {
+	longest := strings.Repeat("n", maxPath)
+	for _, c := range []struct {
+		name  string
+		write func(*Writer) error
+		want  string // "" when the entry is accepted
+	}{
+		{"longest file name", func(w *Writer) error { return w.WriteFile(Header{Name: longest}, nil) }, ""},
+		{"file name too long", func(w *Writer) error { return w.WriteFile(Header{Name: longest + "n"}, nil) }, "entry name is 4096 bytes"},
+		{"directory name too long", func(w *Writer) error { return w.WriteDir(longest+"n", 0o755) }, "entry name is 4096 bytes"},
+		{"longest symlink target", func(w *Writer) error { return w.WriteSymlink("l", longest, 0o777) }, ""},
+		{"symlink target too long", func(w *Writer) error { return w.WriteSymlink("l", longest+"n", 0o777) }, `target of symlink "l" is 4096 bytes`},
+		{"largest body", func(w *Writer) error { return w.writeEntry(Header{Name: "f"}, 1<<32-1, nil) }, ""},
+		{"body too large", func(w *Writer) error { return w.writeEntry(Header{Name: "f"}, 1<<32, nil) }, `"f" is 4294967296 bytes`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := c.write(NewWriter(&buf))
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err = %v, want it to contain %q", err, c.want)
+			}
+			if buf.Len() != 0 {
+				t.Errorf("%d bytes were written before the refusal", buf.Len())
+			}
+		})
+	}
+
+	var buf bytes.Buffer
+	w := NewWriter(&buf)
+	if err := errors.Join(w.WriteSymlink(longest, longest, 0o777), w.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if e := parseNewc(t, buf.Bytes())[0]; e.Name != longest || string(e.Data) != longest {
+		t.Errorf("longest entry came back with a %d-byte name and a %d-byte target", len(e.Name), len(e.Data))
 	}
 }
 
