@@ -474,9 +474,9 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   name or a subdomain of it. To any other host name, a registry's credentials
   are not repeated and the redirect is followed.
 - A redirect from HTTPS to `http` that repeats no credentials is followed, so
-  metadata fetched without a token can end up read over `http`. That document
-  can set any `cloudboot.*` setting: use a metadata server that does not
-  redirect to `http`.
+  metadata fetched without a token, or redirected to another host name, can end
+  up read over `http`. That document can set any `cloudboot.*` setting: use a
+  metadata server that does not redirect to `http`.
 - Trust comes from the CA bundle Go's `crypto/x509` finds at the standard
   paths; ship `/etc/ssl/certs/ca-certificates.crt` in the initramfs if you
   use a private CA.
