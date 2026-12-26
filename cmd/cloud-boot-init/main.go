@@ -512,8 +512,8 @@ func resolveTarget(c *oci.Client, cmd map[string]string, facts *lldp.Facts, v *c
 		if depth == 0 {
 			dns = planDNS
 		}
+		t.PlanRef = planRef
 		if t.Subplan == "" {
-			t.PlanRef = planRef
 			return t, dns, nil
 		}
 		// Pick was a subplan target — fetch its referenced plan
