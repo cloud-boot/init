@@ -4,11 +4,18 @@ package cpio
 import (
 	"fmt"
 	"io"
+	"math"
 )
 
 const (
 	magic   = "070701"
 	trailer = "TRAILER!!!"
+
+	// maxPath is the longest name or symlink target written: the kernel's
+	// PATH_MAX (4096) less the terminating NUL. The initramfs unpacker skips
+	// an entry with a longer name without reporting it (do_header in
+	// init/initramfs.c), so the file would just be missing after boot.
+	maxPath = 4096 - 1
 )
 
 type Writer struct {
@@ -30,8 +37,18 @@ type Header struct {
 }
 
 // WriteFile writes a regular file entry followed by its data.
+// h.Size is ignored: the size recorded is len(data).
 func (cw *Writer) WriteFile(h Header, data []byte) error {
-	h.Size = uint32(len(data))
+	return cw.writeEntry(h, uint64(len(data)), data)
+}
+
+// writeEntry writes a header followed by a body of size bytes. The size is a
+// separate argument so that a test can reach the limit without holding 4 GiB.
+func (cw *Writer) writeEntry(h Header, size uint64, data []byte) error {
+	if size > math.MaxUint32 {
+		return fmt.Errorf("cpio: %q is %d bytes, more than the newc format can record (%d)", h.Name, size, uint32(math.MaxUint32))
+	}
+	h.Size = uint32(size)
 	if err := cw.writeHeader(h, 1); err != nil {
 		return err
 	}
@@ -46,11 +63,11 @@ func (cw *Writer) WriteDir(name string, mode uint32) error {
 
 // WriteSymlink writes a symlink entry whose payload is the link target.
 func (cw *Writer) WriteSymlink(name, target string, mode uint32) error {
-	h := Header{Name: name, Mode: 0120000 | (mode & 0o7777), Size: uint32(len(target))}
-	if err := cw.writeHeader(h, 1); err != nil {
-		return err
+	if len(target) > maxPath {
+		return fmt.Errorf("cpio: the target of symlink %q is %d bytes, the kernel accepts at most %d", name, len(target), maxPath)
 	}
-	return cw.writeBody([]byte(target))
+	h := Header{Name: name, Mode: 0120000 | (mode & 0o7777)}
+	return cw.writeEntry(h, uint64(len(target)), []byte(target))
 }
 
 // WriteNod writes a character or block device node entry.
@@ -79,6 +96,9 @@ func (cw *Writer) writeHeader(h Header, nlink uint32) error {
 
 func (cw *Writer) writeHeaderFull(h Header, nlink, rmaj, rmin uint32) error {
 	name := h.Name
+	if len(name) > maxPath {
+		return fmt.Errorf("cpio: an entry name is %d bytes, the kernel accepts at most %d", len(name), maxPath)
+	}
 	namesize := uint32(len(name)) + 1
 	cw.ino++
 
