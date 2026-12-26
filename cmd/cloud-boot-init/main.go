@@ -1393,7 +1393,7 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 				return
 			}
 			pw := newProgressWriter(f, label, l.Size)
-			_, pullErr := c.PullBlob(ref, l.Digest, pw)
+			_, pullErr := c.PullDescriptor(ref, l, pw)
 			closeErr := f.Close()
 			if pullErr != nil {
 				errs[i] = fmt.Errorf("%s: pull: %w", label, pullErr)
@@ -1502,17 +1502,17 @@ func humanBytes(n int64) string {
 }
 
 // findAndPullLayer downloads the first layer in m matching the given mediaType
-// and returns its raw bytes.
+// and returns its raw bytes, at most oci.MaxSmallBlobBytes of them.
 func findAndPullLayer(c *oci.Client, ref *oci.Ref, m *ocispec.Manifest, mediaType, label string) ([]byte, error) {
 	for _, l := range m.Layers {
 		if l.MediaType != mediaType {
 			continue
 		}
-		var buf bytes.Buffer
-		if _, err := c.PullBlob(ref, l.Digest, &buf); err != nil {
+		b, err := c.PullSmallBlob(ref, l)
+		if err != nil {
 			return nil, fmt.Errorf("%s blob: %w", label, err)
 		}
-		return buf.Bytes(), nil
+		return b, nil
 	}
 	return nil, fmt.Errorf("%s: no layer with mediaType %s", label, mediaType)
 }

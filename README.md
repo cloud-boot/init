@@ -447,7 +447,15 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
 ## Security notes
 
 - Prefer HTTPS in production (drop `-insecure`).
-- Pulled blobs are SHA-256 verified against the manifest digests.
+- Pulled blobs are SHA-256 verified against the manifest digests, and so is a
+  manifest fetched by digest, including the one picked from an index. With a
+  cosign key, a plan named by tag is resolved once: the signature is checked
+  for that digest, and the plan is pulled by it.
+- What a server can make init hold in memory is bounded: 4 MiB for a manifest,
+  a plan or a signature payload, 1 MiB for a registry token. A layer is cut
+  off, with an error, once it exceeds the size its manifest announces.
+- Credentials do not go in an image reference (`user:password@host/...` is
+  refused): use `rd.cloudboot.user` and `rd.cloudboot.pass`.
 - Trust comes from the CA bundle Go's `crypto/x509` finds at the standard
   paths; ship `/etc/ssl/certs/ca-certificates.crt` in the initramfs if you
   use a private CA.
