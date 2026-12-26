@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 )
 
 const (
@@ -16,6 +17,14 @@ const (
 	// an entry with a longer name without reporting it (do_header in
 	// init/initramfs.c), so the file would just be missing after boot.
 	maxPath = 4096 - 1
+
+	// maxComponent is the kernel's NAME_MAX, the longest name between two
+	// slashes. The unpacker does not report an entry it fails to create for
+	// that reason either.
+	maxComponent = 255
+
+	modeType    = 0o170000
+	modeRegular = 0o100000
 )
 
 type Writer struct {
@@ -37,8 +46,13 @@ type Header struct {
 }
 
 // WriteFile writes a regular file entry followed by its data.
-// h.Size is ignored: the size recorded is len(data).
+// h.Size is ignored: the size recorded is len(data). h.Mode must include the
+// regular file type (0o100000): the kernel creates what the type says, and
+// the other types have their own methods, with their own limits.
 func (cw *Writer) WriteFile(h Header, data []byte) error {
+	if h.Mode&modeType != modeRegular {
+		return fmt.Errorf("cpio: the mode of %q is %#o, not that of a regular file", h.Name, h.Mode)
+	}
 	return cw.writeEntry(h, uint64(len(data)), data)
 }
 
@@ -98,6 +112,11 @@ func (cw *Writer) writeHeaderFull(h Header, nlink, rmaj, rmin uint32) error {
 	name := h.Name
 	if len(name) > maxPath {
 		return fmt.Errorf("cpio: an entry name is %d bytes, the kernel accepts at most %d", len(name), maxPath)
+	}
+	for _, part := range strings.Split(name, "/") {
+		if len(part) > maxComponent {
+			return fmt.Errorf("cpio: an entry has a %d-byte name between slashes, the kernel accepts at most %d", len(part), maxComponent)
+		}
 	}
 	namesize := uint32(len(name)) + 1
 	cw.ino++

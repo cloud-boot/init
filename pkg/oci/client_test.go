@@ -813,6 +813,34 @@ func TestFetchBearer_InvalidRealm(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestFetchBearer_EmptyPort: a realm whose port is empty names the same host
+// as one without the colon, and the Host header must say so.
+func TestFetchBearer_EmptyPort(t *testing.T) {
+	for realm, want := range map[string]string{
+		"https://auth.example:/token":     "auth.example",
+		"https://auth.example:8443/token": "auth.example:8443",
+		"https://[2001:db8::]:/token":     "[2001:db8::]",
+		"https://[2001:db8::]/token":      "[2001:db8::]",
+	} {
+		var got string
+		c := NewClient()
+		c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			got = r.URL.Host
+			return nil, io.ErrUnexpectedEOF
+		})}
+		if _, err := c.fetchBearer(`Bearer realm="` + realm + `"`); err == nil {
+			t.Errorf("%s: no error although nothing answered", realm)
+		}
+		if got != want {
+			t.Errorf("%s was sent to host %q, want %q", realm, got, want)
+		}
+	}
+}
+
 func TestFetchBearer_HTTPNonOK(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)

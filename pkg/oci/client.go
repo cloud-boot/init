@@ -658,7 +658,10 @@ func (c *Client) fetchBearer(chal string) (string, error) {
 	}
 	u.RawQuery = q.Encode()
 	// Built from the URL already parsed above: rendering it and parsing it
-	// again would only add an error that cannot be told from the first.
+	// again would only add an error that cannot be told from the first. What
+	// http.NewRequest would also do is drop the colon of an empty port, which
+	// otherwise ends up in the Host header.
+	u.Host = strings.TrimSuffix(u.Host, ":")
 	req := &http.Request{Method: "GET", URL: u, Header: http.Header{}}
 	if c.Username != "" || c.Password != "" {
 		req.SetBasicAuth(c.Username, c.Password)

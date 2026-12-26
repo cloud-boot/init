@@ -133,7 +133,9 @@ func modeOrDefault(v, def string) string {
 }
 
 // createPrivate is os.Create for a file only root may read: an initrd ends
-// up holding the boot facts, which are 0600 themselves.
+// up holding the boot facts, which are 0600 themselves. A file that already
+// exists keeps its mode, which is this one too: init writes into a directory
+// that starts out empty at every boot.
 func createPrivate(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 }
@@ -234,7 +236,8 @@ func concat(dst string, srcs ...string) (retErr error) {
 
 // appendPiece adds the archive src to the end of the existing initrd dst,
 // in place: a second copy of the initrd would take as much tmpfs memory
-// again. On failure dst is cut back to what it held.
+// again. If src cannot be read or added, dst is cut back to what it held; if
+// only closing dst fails, the whole of src has been added to it.
 func appendPiece(dst, src string) error {
 	out, err := os.OpenFile(dst, os.O_WRONLY, 0)
 	if err != nil {

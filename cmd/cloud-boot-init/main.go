@@ -113,7 +113,8 @@ import (
 	"github.com/cloud-boot/init/pkg/oci"
 )
 
-const downloadDir = "/run/cloud-boot"
+// downloadDir is a variable for the tests only.
+var downloadDir = "/run/cloud-boot"
 
 func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
@@ -366,7 +367,8 @@ func injectBootFacts(target *plan.Target, netCfg *netconf.Config, lldpFacts *lld
 	if err := appendPiece(iPath, bfCpio); err != nil {
 		return "", fmt.Errorf("concat boot-facts onto initrd: %w", err)
 	}
-	log.Printf("boot-facts: %s wrapped as %s, appended to initrd", docPath, bfCpio)
+	os.Remove(bfCpio) // on the tmpfs, whose memory the kexec load needs next
+	log.Printf("boot-facts: %s appended to initrd", docPath)
 	return iPath, nil
 }
 
@@ -940,9 +942,10 @@ func pollLLDP(ch <-chan *lldp.Facts) *lldp.Facts {
 }
 
 // materialize pulls the kernel/initrd/modules referenced by the target and
-// returns the final on-disk paths to feed kexec. modules.cpio.gz, if present,
-// is appended to the initrd file in place (the kernel handles concatenated
-// gzipped cpio archives natively).
+// returns the final on-disk paths to feed kexec. Modules and an apkovl, if
+// present, are joined with the initrd into a new file, and what was joined is
+// removed. The initrd path returned is never the kernel's: the caller appends
+// the boot facts to it.
 //
 // Cosign signatures are deliberately NOT checked on these artifacts: the
 // plan was verified up-front in resolveTarget(), and each layer pulled here
@@ -1025,24 +1028,25 @@ func materialize(c *oci.Client, t *plan.Target, insecure bool, netCfg *netconf.C
 	// Build the final initramfs by concatenating: initrd (if any) +
 	// modules (if any) + apkovl-cpio (if any). The Linux kernel unpacks
 	// the concatenated stream of gzipped cpio archives transparently.
-	// Skip the temp file if only one piece exists.
+	// Skip the new file if only one piece exists, unless that piece is the
+	// kernel too: a layer that is both is one file.
 	pieces := nonEmpty(i, m, apkovlCpio)
 	var final string
-	switch len(pieces) {
-	case 0:
-	case 1:
+	switch {
+	case len(pieces) == 0:
+	case len(pieces) == 1 && pieces[0] != k:
 		final = pieces[0]
 	default:
 		final = filepath.Join(downloadDir, "initrd.joined")
 		if err := concat(final, pieces...); err != nil {
 			return "", "", "", fmt.Errorf("concat initrd extras: %w", err)
 		}
-		// The pieces are on the same tmpfs, and the kexec load needs that
-		// memory next. A layer that is both kernel and initrd is one file.
-		for _, p := range pieces {
-			if p != k {
-				os.Remove(p)
-			}
+	}
+	// What the initrd was made from is on the same tmpfs, and the kexec load
+	// needs that memory next.
+	for _, p := range nonEmpty(append(pieces, ovPath)...) {
+		if p != k && p != final {
+			os.Remove(p)
 		}
 	}
 	cmdline = t.Cmdline
