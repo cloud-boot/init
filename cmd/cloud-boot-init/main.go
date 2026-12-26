@@ -224,6 +224,11 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("resolve target: %w", err)
 	}
+	if verifier != nil {
+		for _, role := range unpinnedRefs(target) {
+			log.Printf("cosign: WARNING: the %s reference of target %q is a tag, not a digest: no signature covers what the registry serves for it", role, target.Name)
+		}
+	}
 	// Plan-level DNS override is applied AFTER the plan is fetched: it
 	// can't influence the plan-fetch itself (chicken/egg) but it shapes
 	// every SRV lookup the target / modloop / etc. refs do afterwards.
@@ -340,10 +345,11 @@ func run() error {
 
 // injectBootFacts writes the boot-facts JSON for guest-init, wraps it as a
 // cpio.gz entry and appends it to the file iPath. On success it returns the
-// path to the enriched initrd, which is iPath; on error iPath holds what it
-// held before, and the caller logs and keeps using it, so a
-// failure here never takes the host off the air (same policy as the keystone
-// and metadata branches in run()).
+// path to the enriched initrd, which is iPath. On error iPath is still a
+// valid initrd: it holds what it held before, or also the boot facts when
+// only closing it failed. The caller logs and keeps using it, so a failure
+// here never takes the host off the air (same policy as the keystone and
+// metadata branches in run()).
 func injectBootFacts(target *plan.Target, netCfg *netconf.Config, lldpFacts *lldp.Facts, cmd map[string]string, downloadDir, iPath string) (string, error) {
 	var lease *bootfacts.LeaseInput
 	if netCfg != nil {
@@ -361,13 +367,13 @@ func injectBootFacts(target *plan.Target, netCfg *netconf.Config, lldpFacts *lld
 		return "", fmt.Errorf("write boot-facts: %w", err)
 	}
 	bfCpio := filepath.Join(downloadDir, "boot-facts.cpio.gz")
+	defer os.Remove(bfCpio) // on the tmpfs, whose memory the kexec load needs next
 	if err := wrapAsCpioGz(docPath, bootfacts.FileName, bfCpio); err != nil {
 		return "", fmt.Errorf("wrap boot-facts: %w", err)
 	}
 	if err := appendPiece(iPath, bfCpio); err != nil {
 		return "", fmt.Errorf("concat boot-facts onto initrd: %w", err)
 	}
-	os.Remove(bfCpio) // on the tmpfs, whose memory the kexec load needs next
 	log.Printf("boot-facts: %s appended to initrd", docPath)
 	return iPath, nil
 }
@@ -941,20 +947,39 @@ func pollLLDP(ch <-chan *lldp.Facts) *lldp.Facts {
 	}
 }
 
+// unpinnedRefs returns the roles whose artifact t names by tag. The signature
+// on a plan covers the text of the reference: a digest settles what is
+// downloaded, a tag leaves it to the registry. The reference itself is not
+// returned, as it can hold a password.
+func unpinnedRefs(t *plan.Target) []string {
+	var roles []string
+	for _, r := range []struct{ role, ref string }{
+		{"index", t.Index}, {"kernel", t.Kernel}, {"initrd", t.Initrd}, {"modules", t.Modules},
+	} {
+		if r.ref != "" && !strings.Contains(r.ref, "@") {
+			roles = append(roles, r.role)
+		}
+	}
+	return roles
+}
+
 // materialize pulls the kernel/initrd/modules referenced by the target and
-// returns the final on-disk paths to feed kexec. Modules and an apkovl, if
-// present, are joined with the initrd into a new file, and what was joined is
-// removed. The initrd path returned is never the kernel's: the caller appends
-// the boot facts to it.
+// returns the final on-disk paths to feed kexec. An initrd made of several
+// pieces (initrd, modules, apkovl), or of one that is the kernel too, is a new
+// file; a single other piece is used as is. Every other file downloaded here
+// is removed. The initrd path returned is never the kernel's: the caller
+// appends the boot facts to it.
 //
-// Cosign signatures are deliberately NOT checked on these artifacts: the
-// plan was verified up-front in resolveTarget(), and each layer pulled here
-// is content-addressed by SHA-256 in the manifest. The chain of trust runs
-// "signed plan → manifest digests → blob digests".
+// Cosign signatures are deliberately NOT checked on these artifacts. A plan
+// from the registry was verified in resolveTarget(), and each layer pulled
+// here is content-addressed by SHA-256 in the manifest, so the chain of trust
+// runs "signed plan → manifest digests → blob digests". It only holds for an
+// artifact the plan names by digest: see unpinnedRefs.
 func materialize(c *oci.Client, t *plan.Target, insecure bool, netCfg *netconf.Config) (kernel, initrd, cmdline string, err error) {
 	// Cache pulls keyed by ref string so the same ref referenced for several
 	// roles is fetched only once.
 	cache := map[string]*pulled{}
+	var files []string // everything downloaded or made here but the joined initrd
 	get := func(ref string) (*pulled, error) {
 		if r, ok := cache[ref]; ok {
 			return r, nil
@@ -964,6 +989,7 @@ func materialize(c *oci.Client, t *plan.Target, insecure bool, netCfg *netconf.C
 			return nil, err
 		}
 		cache[ref] = p
+		files = append(files, p.kernel, p.initrd, p.modules, p.apkovlPath)
 		return p, nil
 	}
 
@@ -1042,9 +1068,9 @@ func materialize(c *oci.Client, t *plan.Target, insecure bool, netCfg *netconf.C
 			return "", "", "", fmt.Errorf("concat initrd extras: %w", err)
 		}
 	}
-	// What the initrd was made from is on the same tmpfs, and the kexec load
-	// needs that memory next.
-	for _, p := range nonEmpty(append(pieces, ovPath)...) {
+	// What the initrd was made from, and a layer another artifact overrides,
+	// are on the same tmpfs, and the kexec load needs that memory next.
+	for _, p := range nonEmpty(append(files, apkovlCpio)...) {
 		if p != k && p != final {
 			os.Remove(p)
 		}
@@ -1283,8 +1309,8 @@ type pulled struct {
 }
 
 // pullArtifact resolves a (possibly multi-arch) OCI ref to a single
-// manifest for runtime.GOARCH and downloads every recognised layer in
-// parallel to /run/cloud-boot.
+// manifest for runtime.GOARCH and downloads the layers it uses in parallel to
+// /run/cloud-boot: the last one of each recognised kind.
 //
 // Per-layer progress is logged at 25/50/75/100% (or every ~1 s for slow
 // connections, whichever fires first). We deliberately avoid carriage-
@@ -1294,8 +1320,8 @@ type pulled struct {
 // concurrent goroutines stay readable as plain `[label] xx% (a / b)`
 // log entries.
 //
-// Parallelism is bounded by the number of layers in the manifest (usually
-// 1-3: kernel, initrd, modules). The shared net/http Transport pools TCP
+// Parallelism is bounded by the number of kinds, not by the number of layers
+// in the manifest, which the registry chooses. The shared net/http Transport pools TCP
 // connections per host, so concurrent PullBlob calls reuse the same
 // connection on HTTP/2 — or get a small fan-out of TCP streams on HTTP/1.1.
 //
@@ -1322,6 +1348,10 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 	start := time.Now()
 	var downloadedBytes int64
 
+	last := map[string]int{} // kind -> the layer used for it
+	for i, l := range m.Layers {
+		last[resolveKind(l.MediaType, l.Annotations[ocispec.AnnotationTitle])] = i
+	}
 	for i, l := range m.Layers {
 		i, l := i, l
 		title := l.Annotations[ocispec.AnnotationTitle]
@@ -1338,6 +1368,9 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 		if err := l.Digest.Validate(); err != nil {
 			errs[i] = fmt.Errorf("%s: digest %q: %w", label, l.Digest, err)
 			continue
+		}
+		if kind == "" || last[kind] != i {
+			continue // nothing would use it, and it would take tmpfs memory
 		}
 
 		// Modloop is pointed at, not downloaded — we hand the OCI blob
@@ -1391,6 +1424,15 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if kind == "cmdline" { // held in memory, so its size is limited
+				b, err := c.PullSmallBlob(ref, l)
+				if err != nil {
+					errs[i] = fmt.Errorf("%s: pull: %w", label, err)
+					return
+				}
+				results[i] = layerResult{kind: kind, cmdline: strings.TrimSpace(string(b))}
+				return
+			}
 			f, err := createPrivate(path)
 			if err != nil {
 				errs[i] = fmt.Errorf("%s: create: %w", label, err)
@@ -1408,10 +1450,6 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 				return
 			}
 			results[i] = layerResult{kind: kind, path: path}
-			if kind == "cmdline" {
-				b, _ := os.ReadFile(path)
-				results[i].cmdline = strings.TrimSpace(string(b))
-			}
 		}()
 	}
 	wg.Wait()

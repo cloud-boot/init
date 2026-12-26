@@ -451,11 +451,15 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   manifest fetched by digest, including the one picked from an index. With a
   cosign key, a plan named by tag is resolved once: the signature is checked
   for that digest, and the plan is pulled by it.
-- What a server can make init hold in memory is bounded: 4 MiB for a manifest,
-  a plan or a signature payload, 1 MiB for a registry token. A layer is cut
-  off, with an error, once it exceeds the size its manifest announces.
+- What one answer can make init hold in memory is bounded: 4 MiB for a
+  manifest, a plan, a signature payload or a command-line layer, 1 MiB for a
+  registry token. The other layers go to files on the tmpfs, which is memory
+  too: at most one of each kind per artifact is downloaded, and it is cut off,
+  with an error, once it exceeds the size its manifest announces. That size
+  itself is not bounded.
 - Credentials do not go in an image reference (`user:password@host/...` is
-  refused): use `rd.cloudboot.user` and `rd.cloudboot.pass`.
+  refused): use `rd.cloudboot.user` and `rd.cloudboot.pass`. They are not sent
+  to an `http` token server named by a registry reached over HTTPS.
 - Trust comes from the CA bundle Go's `crypto/x509` finds at the standard
   paths; ship `/etc/ssl/certs/ca-certificates.crt` in the initramfs if you
   use a private CA.
@@ -495,6 +499,10 @@ target "primary" {
   cmdline = "console=ttyS0 ro"
 }
 ```
+
+When a key is present, init logs a warning for each artifact the chosen target
+names by tag, `cloudboot.image=` included: no signature covers what the
+registry serves for it. It still boots it.
 
 `cloudboot.cosign=warn` logs verification failures and continues; `cloudboot.cosign=off`
 disables verification entirely. Keyless (Fulcio + Rekor) verification is not

@@ -54,6 +54,49 @@ func layerRegistry(t *testing.T, layers []testLayer) string {
 	return strings.TrimPrefix(srv.URL, "http://") + "/img:v1"
 }
 
+// TestMaterialize_OverriddenKernel pins that the kernel of the index is not
+// left on the tmpfs when the target names another one.
+func TestMaterialize_OverriddenKernel(t *testing.T) {
+	dir := t.TempDir()
+	old := downloadDir
+	downloadDir = dir
+	t.Cleanup(func() { downloadDir = old })
+	target := &plan.Target{
+		Name:   "node",
+		Index:  layerRegistry(t, []testLayer{{oci.MediaTypeKernel, "old", "OLD"}, {oci.MediaTypeInitrd, "i", "INIT"}}),
+		Kernel: layerRegistry(t, []testLayer{{oci.MediaTypeKernel, "new", "NEW"}}),
+	}
+	k, i, _, err := materialize(oci.NewClient(), target, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{k: "NEW", i: "INIT"} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Errorf("%s is %q (%v), want %q", path, b, err, want)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Errorf("files left: %v, want the kernel and the initrd only", entries)
+	}
+}
+
+// TestPullArtifact_CmdlineLimit: this layer is held in memory, so its size is
+// not left to the registry.
+func TestPullArtifact_CmdlineLimit(t *testing.T) {
+	old := downloadDir
+	downloadDir = t.TempDir()
+	t.Cleanup(func() { downloadDir = old })
+	ref := layerRegistry(t, []testLayer{{oci.MediaTypeCmdline, "c", strings.Repeat("x", oci.MaxSmallBlobBytes+1)}})
+	_, err := pullArtifact(oci.NewClient(), ref, true)
+	if err == nil || !strings.Contains(err.Error(), "over the limit of") {
+		t.Errorf("err = %v, want a refusal of the size", err)
+	}
+}
+
 // TestMaterialize_Initrd pins what the initrd is made of, that only the files
 // kexec needs are left on the tmpfs, and that adding the boot facts to the
 // initrd never changes the kernel.
@@ -80,6 +123,10 @@ func TestMaterialize_Initrd(t *testing.T) {
 		{"apkovl alone", []testLayer{kernel, apkovl}, "KERN", "\x1f\x8b", []string{"apkovl.cpio.gz", "k"}},
 		{"kernel is the initrd", both, "BOTH", "BOTH", []string{"b", "initrd.joined"}},
 		{"kernel is the initrd, with modules", append(slices.Clone(both), modules), "BOTH", "BOTH" + gap + "MODS", []string{"b", "initrd.joined"}},
+		{"unused layers", []testLayer{
+			{oci.MediaTypeKernel, "old", "OLD"}, {"application/x-unknown", "junk", "JUNK"},
+			{oci.MediaTypeCmdline, "c", "quiet"}, kernel, initrd,
+		}, "KERN", "INIT", []string{"i", "k"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -88,9 +135,12 @@ func TestMaterialize_Initrd(t *testing.T) {
 			t.Cleanup(func() { downloadDir = old })
 
 			target := &plan.Target{Name: "node", Index: layerRegistry(t, tc.layers)}
-			k, i, _, err := materialize(oci.NewClient(), target, true, nil)
+			k, i, cmdline, err := materialize(oci.NewClient(), target, true, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got, want := strings.Contains(cmdline, "quiet"), tc.name == "unused layers"; got != want {
+				t.Errorf("command line %q: holds that of the layer = %v, want %v", cmdline, got, want)
 			}
 
 			entries, err := os.ReadDir(dir)

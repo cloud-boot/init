@@ -129,4 +129,7 @@ func TestInjectBootFacts_ConcatError(t *testing.T) {
 	if !strings.Contains(err.Error(), "concat boot-facts") {
 		t.Fatalf("err = %v, want wrap prefix \"concat boot-facts\"", err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "boot-facts.cpio.gz")); !os.IsNotExist(err) {
+		t.Errorf("the boot facts archive is still there after the error (%v)", err)
+	}
 }
