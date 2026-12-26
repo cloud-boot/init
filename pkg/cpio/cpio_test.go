@@ -242,14 +242,20 @@ func TestWriter_SymlinkHeaderError(t *testing.T) {
 // TestWriter_Limits: a value the format or the kernel cannot carry is refused
 // before a byte is written, and the largest accepted one round-trips.
 func TestWriter_Limits(t *testing.T) {
-	longest := strings.Repeat("n", maxPath)
+	part := strings.Repeat("n", maxComponent)
+	// 16 components and 15 slashes: maxPath bytes.
+	longest := strings.TrimSuffix(strings.Repeat(part+"/", 16), "/")
+	const reg = 0o100644
 	for _, c := range []struct {
 		name  string
 		write func(*Writer) error
 		want  string // "" when the entry is accepted
 	}{
-		{"longest file name", func(w *Writer) error { return w.WriteFile(Header{Name: longest}, nil) }, ""},
-		{"file name too long", func(w *Writer) error { return w.WriteFile(Header{Name: longest + "n"}, nil) }, "entry name is 4096 bytes"},
+		{"longest file name", func(w *Writer) error { return w.WriteFile(Header{Name: longest, Mode: reg}, nil) }, ""},
+		{"file name too long", func(w *Writer) error { return w.WriteFile(Header{Name: longest + "n", Mode: reg}, nil) }, "entry name is 4096 bytes"},
+		{"name between slashes too long", func(w *Writer) error { return w.WriteFile(Header{Name: "a/" + part + "n/b", Mode: reg}, nil) }, "256-byte name between slashes"},
+		{"file with a symlink mode", func(w *Writer) error { return w.WriteFile(Header{Name: "l", Mode: 0o120777}, nil) }, `mode of "l" is 0120777`},
+		{"file without a type", func(w *Writer) error { return w.WriteFile(Header{Name: "f", Mode: 0o644}, nil) }, `mode of "f" is 0644`},
 		{"directory name too long", func(w *Writer) error { return w.WriteDir(longest+"n", 0o755) }, "entry name is 4096 bytes"},
 		{"longest symlink target", func(w *Writer) error { return w.WriteSymlink("l", longest, 0o777) }, ""},
 		{"symlink target too long", func(w *Writer) error { return w.WriteSymlink("l", longest+"n", 0o777) }, `target of symlink "l" is 4096 bytes`},
