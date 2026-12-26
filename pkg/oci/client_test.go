@@ -70,8 +70,15 @@ func TestParseRef(t *testing.T) {
 }
 
 func TestParseRef_MissingRepo(t *testing.T) {
-	if _, err := ParseRef("noslash"); err == nil {
-		t.Fatal("expected error")
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("panicked instead of returning an error: %v", p)
+		}
+	}()
+	for _, in := range []string{"", "noslash", "https://noslash"} {
+		if r, err := ParseRef(in); err == nil {
+			t.Errorf("%q -> %+v, want an error", in, r)
+		}
 	}
 }
 
