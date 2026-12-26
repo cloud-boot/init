@@ -149,6 +149,11 @@ type Target struct {
 	Modules string
 	Cmdline string
 	Subplan string
+
+	// PlanRef names the plan this target was picked from. Decode leaves
+	// it empty (it only sees bytes); the caller that fetched the plan
+	// sets it.
+	PlanRef string
 }
 
 // Disk selects "kexec into the kernel that already lives on a local block

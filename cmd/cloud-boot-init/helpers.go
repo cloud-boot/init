@@ -5,6 +5,7 @@ package main
 
 import (
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -147,27 +148,72 @@ func wrapAsCpioGz(srcPath, dstName, outPath string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	gz := gzip.NewWriter(f)
-	cw := cpio.NewWriter(gz)
-	if err := cw.WriteFile(cpio.Header{Name: dstName, Mode: 0o100000 | 0o644}, data); err != nil {
+	return errors.Join(writeCpioGzArchive(f, dstName, data), f.Close())
+}
+
+// writeCpioGzArchive writes a single-file gzipped cpio archive to w,
+// with a directory entry for every parent of dstName before the file
+// entry. Split out from wrapAsCpioGz so the writer is injectable.
+// errors.Join rather than a guard: gzip.NewWriter buffers, so a
+// writeCpioEntries failure is only visible as a backend-writer error
+// surfacing at gz.Close in the production path — an entries guard here
+// would be a mutsweep-unkillable site, so we bind both results flat.
+func writeCpioGzArchive(w io.Writer, dstName string, data []byte) error {
+	gz := gzip.NewWriter(w)
+	return errors.Join(
+		writeCpioEntries(cpio.NewWriter(gz), dstName, data),
+		gz.Close(),
+	)
+}
+
+// writeCpioEntries emits dstName and its parent directories as cpio
+// entries on cw, then closes cw. The Linux initramfs populator
+// (init/initramfs.c do_name) opens file entries with O_CREAT, which
+// does NOT mkdir missing parents, so a dstName like
+// "cloud-boot/boot-facts.json" without a prior "cloud-boot" directory
+// entry fails silently with ENOENT — the file never materialises.
+// Factored out (and taking a *cpio.Writer rather than an io.Writer)
+// so a test can wrap a failing io.Writer with cpio.NewWriter directly:
+// WriteDir, WriteFile and the trailing cw.Close each have a dedicated
+// error-propagation test (TestWriteCpioEntries_Propagates*Error).
+func writeCpioEntries(cw *cpio.Writer, dstName string, data []byte) error {
+	for i := 1; i < len(dstName); i++ {
+		if dstName[i] != '/' {
+			continue
+		}
+		if err := cw.WriteDir(dstName[:i], 0o755); err != nil {
+			return err
+		}
+	}
+	// 0o600: the delivered initramfs file is persisted to the ESP by
+	// the rebootSink path (menu_reboot_sink_linux.go), and boot-facts
+	// may name a metadata URL whose host or scheme is sensitive. Root
+	// is the only reader in a single-tenant initramfs, so no caller
+	// needs world-read. (Keeping apkovl at the same mode is deliberate
+	// — Alpine's init reads it as PID 1.)
+	if err := cw.WriteFile(cpio.Header{Name: dstName, Mode: 0o100000 | 0o600}, data); err != nil {
 		return err
 	}
-	if err := cw.Close(); err != nil {
-		return err
-	}
-	return gz.Close()
+	return cw.Close()
 }
 
 // concat appends each src file's bytes to dst in order. Used to glue a
 // modules cpio.gz onto the initrd before kexec — the Linux kernel
 // transparently handles a stream of concatenated gzipped cpio archives.
-func concat(dst string, srcs ...string) error {
+//
+// On failure dst is removed: it lives on a tmpfs, and after an ENOSPC a
+// truncated initrd copy would hold the memory the kexec load needs next.
+func concat(dst string, srcs ...string) (retErr error) {
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	defer func() {
+		out.Close()
+		if retErr != nil {
+			os.Remove(dst)
+		}
+	}()
 	for _, s := range srcs {
 		in, err := os.Open(s)
 		if err != nil {
@@ -179,5 +225,7 @@ func concat(dst string, srcs ...string) error {
 			return err
 		}
 	}
-	return nil
+	// The deferred Close covers the error paths; here its error counts,
+	// since dst is about to be booted.
+	return out.Close()
 }

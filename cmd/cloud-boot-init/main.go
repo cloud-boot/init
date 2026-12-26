@@ -103,6 +103,7 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/cloud-boot/init/internal/bootfacts"
 	"github.com/cloud-boot/init/internal/cosign"
 	"github.com/cloud-boot/init/internal/kexec"
 	"github.com/cloud-boot/init/internal/lldp"
@@ -213,7 +214,12 @@ func run() error {
 		return fmt.Errorf("cosign: %w", err)
 	}
 
-	target, planDNS, err := resolveTarget(client, cmd, pollLLDP(lldpCh), verifier)
+	// Poll LLDP once, keep the Facts in a local: resolveTarget consumes
+	// the channel by reading it, and the boot-facts writer below wants
+	// the same snapshot — a second poll would race and most likely
+	// return nil (channel drained). nil Facts are fine either way.
+	lldpFacts := pollLLDP(lldpCh)
+	target, planDNS, err := resolveTarget(client, cmd, lldpFacts, verifier)
 	if err != nil {
 		return fmt.Errorf("resolve target: %w", err)
 	}
@@ -283,6 +289,28 @@ func run() error {
 		kArgs = v
 	}
 
+	// Fold a JSON snapshot of what init learnt about the host (DHCP
+	// lease, LLDP neighbour, target, metadata URL) into the kexec'd
+	// kernel's initramfs so guest-init can pick it up as its
+	// `cloudboot.*` HCL namespace. Same cpio.gz-concat channel as
+	// apkovl above; file lands at bootfacts.FileName inside the
+	// unpacked initramfs. See cloud-boot/guest-init#11.
+	//
+	// Both boot sinks (rebootSink via ESP stage, kexec direct) consume
+	// iPath AFTER this point, so enriching iPath here reaches both.
+	// Credentials never land in the payload — see bootfacts.Build's
+	// allowlist contract. On any error we log and keep going: boot-facts
+	// is a nice-to-have enrichment (guest-init tolerates its absence)
+	// and must not take the host off the air, same policy as the
+	// keystone and metadata branches above.
+	if iPath != "" {
+		if joined, err := injectBootFacts(target, netCfg, lldpFacts, cmd, downloadDir, iPath); err != nil {
+			log.Printf("boot-facts: %v (continuing without enrichment)", err)
+		} else {
+			iPath = joined
+		}
+	}
+
 	// Boot sink — kexec is the default (works under QEMU/OVMF +
 	// any hardware UEFI that doesn't trap the EL1 jump). On Apple
 	// Virtualization.framework kexec_file_load hangs the VM
@@ -307,6 +335,39 @@ func run() error {
 	default:
 		return fmt.Errorf("unknown cloudboot.exit=%q (want \"kexec\" or \"reboot\")", cmd["cloudboot.exit"])
 	}
+}
+
+// injectBootFacts writes the boot-facts JSON for guest-init, wraps it as a
+// cpio.gz entry and concats it onto iPath. On success it returns the path to
+// the enriched initrd; on error the caller logs and keeps using iPath, so a
+// failure here never takes the host off the air (same policy as the keystone
+// and metadata branches in run()).
+func injectBootFacts(target *plan.Target, netCfg *netconf.Config, lldpFacts *lldp.Facts, cmd map[string]string, downloadDir, iPath string) (string, error) {
+	var lease *bootfacts.LeaseInput
+	if netCfg != nil {
+		lease = &bootfacts.LeaseInput{
+			Iface:   netCfg.Iface,
+			IP:      netCfg.Addr.IP,
+			Mask:    netCfg.Addr.Mask,
+			Gateway: netCfg.Gateway,
+			DNS:     netCfg.DNS,
+		}
+	}
+	doc := bootfacts.Build(target, lease, lldpFacts, cmd, time.Now())
+	docPath := filepath.Join(downloadDir, "boot-facts.json")
+	if err := bootfacts.WriteFile(docPath, doc); err != nil {
+		return "", fmt.Errorf("write boot-facts: %w", err)
+	}
+	bfCpio := filepath.Join(downloadDir, "boot-facts.cpio.gz")
+	if err := wrapAsCpioGz(docPath, bootfacts.FileName, bfCpio); err != nil {
+		return "", fmt.Errorf("wrap boot-facts: %w", err)
+	}
+	joined := filepath.Join(downloadDir, "initrd.with-facts")
+	if err := concat(joined, iPath, bfCpio); err != nil {
+		return "", fmt.Errorf("concat boot-facts onto initrd: %w", err)
+	}
+	log.Printf("boot-facts: %s wrapped as %s, concat'd onto initrd", docPath, bfCpio)
+	return joined, nil
 }
 
 func newClient(cmd map[string]string) *oci.Client {
@@ -376,7 +437,9 @@ func verifyManifest(v *cosign.Verifier, c *oci.Client, ref *oci.Ref, mode string
 // works even before the network is up (the targets it references
 // can still pull artifacts from a registry — only the plan
 // document itself is local).
-const embeddedPlanPath = "/etc/cloud-boot/plan.hcl"
+//
+// A var rather than a const so tests can point it at a temp file.
+var embeddedPlanPath = "/etc/cloud-boot/plan.hcl"
 
 // maxSubplanDepth caps the chained-plan recursion depth. A target
 // with subplan="<oci-ref>" causes init to fetch + decode the
@@ -404,23 +467,29 @@ const maxSubplanDepth = 8
 // facts (may be nil) is exposed to plan expressions as the "lldp"
 // variable. v (may be nil) verifies cosign signatures over the plan
 // manifest.
+//
+// The returned Target's PlanRef names the plan it was picked from: the
+// innermost subplan after a jump, embeddedPlanPath for the baked-in plan,
+// empty for the legacy image mode, which has no plan.
 func resolveTarget(c *oci.Client, cmd map[string]string, facts *lldp.Facts, v *cosign.Verifier) (*plan.Target, []string, error) {
 	// First, get the initial plan bytes from one of three
 	// sources (in priority order). Then run target selection
 	// in a loop so subplan targets unwrap into their nested
 	// plan automatically.
 	var hclBytes []byte
-	var planName string
+	var planName, planRef string
 	var err error
 	switch {
 	case cmd["cloudboot.plan"] != "":
-		hclBytes, err = pullPlanFromOCI(c, cmd["cloudboot.plan"], cmd, v)
+		planRef = cmd["cloudboot.plan"]
+		hclBytes, err = pullPlanFromOCI(c, planRef, cmd, v)
 		planName = "plan.hcl"
 	default:
 		if b, e := os.ReadFile(embeddedPlanPath); e == nil {
 			log.Printf("plan: using embedded %s (%d bytes)", embeddedPlanPath, len(b))
 			hclBytes = b
 			planName = embeddedPlanPath
+			planRef = embeddedPlanPath
 		} else if imgRef := cmd["cloudboot.image"]; imgRef != "" {
 			return &plan.Target{Name: "legacy-image", Index: imgRef}, nil, nil
 		} else {
@@ -443,6 +512,7 @@ func resolveTarget(c *oci.Client, cmd map[string]string, facts *lldp.Facts, v *c
 		if depth == 0 {
 			dns = planDNS
 		}
+		t.PlanRef = planRef
 		if t.Subplan == "" {
 			return t, dns, nil
 		}
@@ -458,6 +528,7 @@ func resolveTarget(c *oci.Client, cmd map[string]string, facts *lldp.Facts, v *c
 			return nil, nil, fmt.Errorf("subplan %s: %w", t.Subplan, err)
 		}
 		planName = "subplan.hcl"
+		planRef = t.Subplan
 		// Clear cloudboot.target so the inner plan re-prompts.
 		delete(cmd, "cloudboot.target")
 	}
