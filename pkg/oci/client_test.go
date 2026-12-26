@@ -46,6 +46,15 @@ func TestParseRef(t *testing.T) {
 		{"http://registry.example.com/repo:tag", "http", "registry.example.com", "repo", "tag"},
 		{"127.0.0.1:5000/r:t", "http", "127.0.0.1:5000", "r", "t"},
 		{"localhost:5000/r:t", "http", "localhost:5000", "r", "t"},
+		{"127.0.0.1/r:t", "http", "127.0.0.1", "r", "t"},
+		{"localhost/r:t", "http", "localhost", "r", "t"},
+		// Remote names that only start like a local one stay on https.
+		{"localhost.example.net/r:t", "https", "localhost.example.net", "r", "t"},
+		{"localhost.example.net:5000/r:t", "https", "localhost.example.net:5000", "r", "t"},
+		{"localhosts/r:t", "https", "localhosts", "r", "t"},
+		{"127.0.0.1.example.net/r:t", "https", "127.0.0.1.example.net", "r", "t"},
+		{"127.0.0.10:5000/r:t", "https", "127.0.0.10:5000", "r", "t"},
+		{"localhost:x@example.net/r:t", "https", "localhost:x@example.net", "r", "t"},
 		{"r.example.com/p/r@sha256:abc", "https", "r.example.com", "p/r", "sha256:abc"},
 		{"r.example.com/r", "https", "r.example.com", "r", "latest"},
 	}
@@ -93,6 +102,33 @@ func TestParseRef_LocalhostAlwaysHttp(t *testing.T) {
 	}
 	if r.Scheme != "http" {
 		t.Errorf("scheme = %s; expected localhost http override", r.Scheme)
+	}
+}
+
+// TestInvalidURLIsAnError pins that a reference which parses but does not
+// form a valid URL is refused by every operation. Each used to discard the
+// http.NewRequest error and panic on the nil request.
+func TestInvalidURLIsAnError(t *testing.T) {
+	ref, err := ParseRef("127.0.0.1:1/bad%zz:t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient()
+	ops := map[string]func() error{
+		"PullManifest": func() error { _, _, err := c.PullManifest(ref); return err },
+		"PullBlob":     func() error { _, err := c.PullBlob(ref, "sha256:0", io.Discard); return err },
+		"PushBlob":     func() error { _, err := c.PushBlob(ref, []byte("x")); return err },
+		"PushManifest": func() error { _, err := c.PushManifest(ref, &ocispec.Manifest{}); return err },
+		"headBlob":     func() error { _, err := c.headBlob(ref, "sha256:0"); return err },
+	}
+	for name, op := range ops {
+		t.Run(name, func(t *testing.T) {
+			// The cause, not just any error: a dial failure on the
+			// closed port would otherwise pass for the refusal.
+			if err := op(); err == nil || !strings.Contains(err.Error(), "invalid URL escape") {
+				t.Errorf("err = %v, want an invalid URL escape", err)
+			}
+		})
 	}
 }
 
