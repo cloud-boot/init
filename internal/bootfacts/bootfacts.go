@@ -178,6 +178,10 @@ func scrubUserinfo(raw string) string {
 // channel (see cmd/cloud-boot-init/disk_luks_linux.go), so any part of it
 // may in practice carry a credential.
 //
+// The path is kept, so a secret placed IN the path (a capability URL such
+// as https://host/<token>/user-data) is written through. The README says
+// so where operators choose the URL.
+//
 // Fails CLOSED: on url.Parse error, or on a URL without a scheme (a
 // bare `user:pass@host` parses with Opaque set and User lost), the
 // input is dropped entirely rather than written through. The
@@ -192,6 +196,7 @@ func scrubCredentials(raw string) string {
 		return ""
 	}
 	u.RawQuery = ""
+	u.ForceQuery = false
 	u.Fragment = ""
 	return u.String()
 }
@@ -199,8 +204,9 @@ func scrubCredentials(raw string) string {
 // scrubPlanRef applies scrubCredentials to a plan reference. OCI refs
 // usually carry no scheme, which scrubCredentials drops, so one is lent
 // for the parse and taken back after. An absolute path (the plan baked
-// into the initramfs) is kept: it has no host, so oci.ParseRef could
-// never have fetched it as a remote ref.
+// into the initramfs) is kept: oci.ParseRef refuses a leading "/", so it
+// was never fetched as a remote ref. FuzzScrubPlanRef holds the two
+// functions to that.
 func scrubPlanRef(ref string) string {
 	if strings.HasPrefix(ref, "/") {
 		return ref

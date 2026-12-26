@@ -200,12 +200,20 @@ func writeCpioEntries(cw *cpio.Writer, dstName string, data []byte) error {
 // concat appends each src file's bytes to dst in order. Used to glue a
 // modules cpio.gz onto the initrd before kexec — the Linux kernel
 // transparently handles a stream of concatenated gzipped cpio archives.
-func concat(dst string, srcs ...string) error {
+//
+// On failure dst is removed: it lives on a tmpfs, and after an ENOSPC a
+// truncated initrd copy would hold the memory the kexec load needs next.
+func concat(dst string, srcs ...string) (retErr error) {
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	defer func() {
+		out.Close()
+		if retErr != nil {
+			os.Remove(dst)
+		}
+	}()
 	for _, s := range srcs {
 		in, err := os.Open(s)
 		if err != nil {

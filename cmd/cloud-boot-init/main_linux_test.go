@@ -3,11 +3,15 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/cloud-boot/init/internal/bootfacts"
 	"github.com/cloud-boot/init/internal/plan"
 )
 
@@ -27,19 +31,39 @@ func TestInjectBootFacts_HappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("injectBootFacts: %v", err)
 	}
-	if joined == "" {
-		t.Fatal("joined path empty")
+	got, err := os.ReadFile(joined)
+	if err != nil {
+		t.Fatalf("read joined: %v", err)
 	}
-	if _, err := os.Stat(joined); err != nil {
-		t.Fatalf("stat joined: %v", err)
+	// The original initrd comes first, unchanged; the archive follows it.
+	tail, ok := bytes.CutPrefix(got, []byte("ORIG"))
+	if !ok {
+		t.Fatal("joined does not start with the original initrd")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "boot-facts.json")); err != nil {
+	gz, err := gzip.NewReader(bytes.NewReader(tail))
+	if err != nil {
+		t.Fatalf("appended piece is not gzip: %v", err)
+	}
+	archive, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatalf("gunzip appended piece: %v", err)
+	}
+	doc, err := os.ReadFile(filepath.Join(dir, "boot-facts.json"))
+	if err != nil {
 		t.Fatalf("boot-facts.json missing: %v", err)
+	}
+	if !bytes.Contains(doc, []byte(`"node-42"`)) {
+		t.Errorf("document does not name the target: %s", doc)
+	}
+	for _, want := range [][]byte{[]byte(bootfacts.FileName + "\x00"), doc} {
+		if !bytes.Contains(archive, want) {
+			t.Errorf("archive lacks %q", want)
+		}
 	}
 }
 
-// TestInjectBootFacts_WriteFileError pins the guard at main.go:358
-// (bootfacts.WriteFile): when downloadDir is a regular file rather
+// TestInjectBootFacts_WriteFileError pins the bootfacts.WriteFile guard
+// in injectBootFacts: when downloadDir is a regular file rather
 // than a directory, filepath.Join(downloadDir, "boot-facts.json")
 // resolves to a path whose parent is not a directory and os.WriteFile
 // returns ENOTDIR. The guard must surface that error wrapped as

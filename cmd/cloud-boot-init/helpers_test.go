@@ -334,6 +334,23 @@ func TestConcat_OpenFails(t *testing.T) {
 	}
 }
 
+// TestConcat_FailureLeavesNoPartialFile: the first source is copied before
+// the second one fails, so without the cleanup dst would stay behind.
+func TestConcat_FailureLeavesNoPartialFile(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	dst := filepath.Join(dir, "dst")
+	if err := os.WriteFile(a, []byte("AA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := concat(dst, a, filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat dst = %v, want the partial file removed", err)
+	}
+}
+
 func TestConcat_CreateFails(t *testing.T) {
 	dir := t.TempDir()
 	if err := concat(filepath.Join(dir, "no", "such", "dst")); err == nil {

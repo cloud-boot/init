@@ -66,6 +66,23 @@ func TestParseRef_MissingRepo(t *testing.T) {
 	}
 }
 
+// TestParseRef_LeadingSlash pins that a path-shaped ref never becomes a
+// fetchable one: the localhost rule would otherwise replace the bogus
+// "/x" scheme with http.
+func TestParseRef_LeadingSlash(t *testing.T) {
+	for _, in := range []string{
+		"/x://127.0.0.1:5000/r:t?k=v",
+		"/x://localhost:5000/r:t",
+		"/x://r.example.com/r:t",
+		"/etc/cloud-boot/plan.hcl",
+		"//r.example.com/r:t",
+	} {
+		if r, err := ParseRef(in); err == nil {
+			t.Errorf("%s -> %+v, want an error", in, r)
+		}
+	}
+}
+
 func TestParseRef_LocalhostAlwaysHttp(t *testing.T) {
 	// Documented quirk: refs targeting localhost / 127.0.0.1 default to plain
 	// HTTP even when the user typed `https://`. Operators who really want
