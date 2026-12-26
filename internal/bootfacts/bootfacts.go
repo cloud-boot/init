@@ -151,16 +151,32 @@ func Build(t *plan.Target, lease *LeaseInput, f *lldp.Facts, cmd map[string]stri
 
 // parseURLFn is a seam: url.Parse is close to infallible for the
 // shapes init sees on the kernel cmdline, so a test that wants to
-// assert the err != nil branch of scrubCredentials substitutes this.
+// assert the err != nil branches of the two scrubbers substitutes this.
 // See marshalFn below for the same pattern around json.MarshalIndent.
 var parseURLFn = url.Parse
 
+// scrubUserinfo strips any `user:password@` segment from a URL. A string
+// that does not parse, or that carries no userinfo, is returned
+// unchanged, so on its own this fails OPEN: only scrubCredentials, which
+// parses the result again and drops what does not parse, may call it.
+func scrubUserinfo(raw string) string {
+	u, err := parseURLFn(raw)
+	if err != nil {
+		return raw
+	}
+	if u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
+}
+
 // scrubCredentials returns raw with any credential-bearing component
-// removed: user:password@ userinfo, the query string (tokens, signed
-// URLs), and the fragment (some providers smuggle bearer tokens
-// there). The metadata URL is the documented LUKS-passphrase channel
-// (see cmd/cloud-boot-init/disk_luks_linux.go), so any part of it may
-// in practice carry a credential.
+// removed: user:password@ userinfo (by scrubUserinfo), the query string
+// (tokens, signed URLs), and the fragment (some providers smuggle bearer
+// tokens there). The metadata URL is the documented LUKS-passphrase
+// channel (see cmd/cloud-boot-init/disk_luks_linux.go), so any part of it
+// may in practice carry a credential.
 //
 // Fails CLOSED: on url.Parse error, or on a URL without a scheme (a
 // bare `user:pass@host` parses with Opaque set and User lost), the
@@ -168,14 +184,13 @@ var parseURLFn = url.Parse
 // boot-facts document is persisted to the ESP via the rebootSink
 // path, so a fail-open path would bleed credentials onto disk.
 func scrubCredentials(raw string) string {
-	u, err := parseURLFn(raw)
+	u, err := parseURLFn(scrubUserinfo(raw))
 	if err != nil {
 		return ""
 	}
 	if u.Scheme == "" || u.Host == "" {
 		return ""
 	}
-	u.User = nil
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()

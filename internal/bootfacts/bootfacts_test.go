@@ -159,6 +159,21 @@ func TestScrubCredentialsFailsClosedOnParseError(t *testing.T) {
 	if got := scrubCredentials("anything"); got != "" {
 		t.Fatalf("scrubCredentials with forced parse error = %q, want empty (fail-closed)", got)
 	}
+	// scrubUserinfo hands an unparseable string back as it came;
+	// scrubCredentials is what drops it.
+	if got := scrubUserinfo("anything"); got != "anything" {
+		t.Fatalf("scrubUserinfo with forced parse error = %q, want the input unchanged", got)
+	}
+}
+
+// TestScrubUserinfoLeavesACleanURLUntouched uses an upper-case scheme,
+// which url.URL.String would lower: a rewrite of a URL that carries no
+// userinfo shows as a changed string.
+func TestScrubUserinfoLeavesACleanURLUntouched(t *testing.T) {
+	const raw = "HTTPS://meta.example/latest"
+	if got := scrubUserinfo(raw); got != raw {
+		t.Fatalf("scrubUserinfo(%q) = %q, want it unchanged", raw, got)
+	}
 }
 
 // TestBuildStripsCredentialsFromMetadataURL asserts that a pasted

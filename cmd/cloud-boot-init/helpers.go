@@ -148,8 +148,7 @@ func wrapAsCpioGz(srcPath, dstName, outPath string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return writeCpioGzArchive(f, dstName, data)
+	return errors.Join(writeCpioGzArchive(f, dstName, data), f.Close())
 }
 
 // writeCpioGzArchive writes a single-file gzipped cpio archive to w,
@@ -218,5 +217,7 @@ func concat(dst string, srcs ...string) error {
 			return err
 		}
 	}
-	return nil
+	// The deferred Close covers the error paths; here its error counts,
+	// since dst is about to be booted.
+	return out.Close()
 }
