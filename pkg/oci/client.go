@@ -218,6 +218,10 @@ func (c *Client) PullManifestForPlatform(ref *Ref, osName, arch string) (*ocispe
 		if chosen == nil {
 			return nil, nil, fmt.Errorf("no manifest in index for %s/%s", osName, arch)
 		}
+		// A digest without ":" would be fetched as a tag, unverified.
+		if err := chosen.Digest.Validate(); err != nil {
+			return nil, nil, fmt.Errorf("index entry digest %q: %w", chosen.Digest, err)
+		}
 		sub := *ref
 		sub.Reference = chosen.Digest.String()
 		return c.PullManifest(&sub)
@@ -254,7 +258,17 @@ func (c *Client) DescribeManifest(ref *Ref) (ocispec.Descriptor, error) {
 	}, nil
 }
 
+// fetchManifestRaw returns the bytes served for ref. When ref names a digest
+// (a tag cannot contain ":") the bytes are checked against it, so a registry
+// cannot answer a pinned reference with another manifest.
 func (c *Client) fetchManifestRaw(ref *Ref) (raw []byte, contentType string, err error) {
+	var want digest.Digest
+	if strings.Contains(ref.Reference, ":") {
+		want = digest.Digest(ref.Reference)
+		if err := want.Validate(); err != nil {
+			return nil, "", fmt.Errorf("manifest digest %q: %w", ref.Reference, err)
+		}
+	}
 	u := ref.base() + "/manifests/" + ref.Reference
 	resp, err := c.send(ref, "GET", u, http.Header{"Accept": {manifestAccept}}, nil)
 	if err != nil {
@@ -266,7 +280,15 @@ func (c *Client) fetchManifestRaw(ref *Ref) (raw []byte, contentType string, err
 	}
 	contentType = resp.Header.Get("Content-Type")
 	raw, err = io.ReadAll(resp.Body)
-	return
+	if err != nil {
+		return nil, "", err
+	}
+	if want != "" {
+		if got := want.Algorithm().FromBytes(raw); got != want {
+			return nil, "", fmt.Errorf("manifest digest mismatch: got %s want %s", got, want)
+		}
+	}
+	return raw, contentType, nil
 }
 
 func isIndex(raw []byte, contentType string) bool {

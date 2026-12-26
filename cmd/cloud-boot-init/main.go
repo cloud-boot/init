@@ -547,6 +547,17 @@ func pullPlanFromOCI(c *oci.Client, planRef string, cmd map[string]string, v *co
 	if cmd["cloudboot.insecure"] == "1" {
 		ref.Scheme = "http"
 	}
+	if v != nil && !strings.Contains(ref.Reference, ":") {
+		// Pin the tag to the digest it names now: the signature check and
+		// the pull below are separate requests, and a registry could
+		// answer the second one with a plan nobody signed. A reference
+		// with ":" is a digest already, which the client checks.
+		d, err := c.DescribeManifest(ref)
+		if err != nil {
+			return nil, fmt.Errorf("plan manifest: %w", err)
+		}
+		ref.Reference = d.Digest.String()
+	}
 	if err := verifyManifest(v, c, ref, cmd["cloudboot.cosign"]); err != nil {
 		return nil, fmt.Errorf("plan signature: %w", err)
 	}
@@ -1317,6 +1328,12 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 		}
 		if label == "" {
 			label = "layer"
+		}
+		// The digest comes from the registry and ends up in a file name
+		// and on the kernel command line; Encoded() panics on a bad one.
+		if err := l.Digest.Validate(); err != nil {
+			errs[i] = fmt.Errorf("%s: digest %q: %w", label, l.Digest, err)
+			continue
 		}
 
 		// Modloop is pointed at, not downloaded — we hand the OCI blob
