@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,6 +14,8 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,19 +23,23 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/cloud-boot/init/internal/cosign"
+	"github.com/cloud-boot/init/internal/plan"
 	"github.com/cloud-boot/init/pkg/oci"
 )
 
-// swapRegistry serves the repo "plan" with a signed plan ("good") and an
-// unsigned one ("evil"). tagBodies are the manifests answered to successive
-// requests for the tag v1, the last one repeating; byDigest overrides what a
-// digest is answered with.
+// swapRegistry serves the repo "plan" with a signed plan ("good"), an unsigned
+// one ("evil"), a signed index of the good one, and two signed plans that jump
+// to the good and to the evil one. tagBodies are the manifests answered to
+// successive requests for the tag v1, the last one repeating; byDigest
+// overrides what a digest is answered with.
 type swapRegistry struct {
-	host       string
-	good, evil []byte // manifests
-	tagBodies  [][]byte
-	byDigest   map[digest.Digest][]byte
-	verifier   *cosign.Verifier
+	host               string
+	good, evil         []byte // manifests
+	index              []byte
+	jumpGood, jumpEvil []byte
+	tagBodies          [][]byte
+	byDigest           map[digest.Digest][]byte
+	verifier           *cosign.Verifier
 }
 
 func newSwapRegistry(t *testing.T) *swapRegistry {
@@ -68,24 +75,39 @@ func newSwapRegistry(t *testing.T) *swapRegistry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed := digest.FromBytes(r.good)
-	payload := []byte(`{"critical":{"image":{"docker-manifest-digest":"` + signed.String() + `"}}}`)
-	sum := sha256.Sum256(payload)
-	sig, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	sigManifest := manifest(ocispec.Descriptor{
-		MediaType:   "application/vnd.dev.cosign.simplesigning.v1+json",
-		Annotations: map[string]string{"dev.cosignproject.cosign/signature": base64.StdEncoding.EncodeToString(sig)},
-	}, payload)
-
-	r.tagBodies = [][]byte{r.good}
 	r.byDigest = map[digest.Digest][]byte{
-		signed:                          r.good,
 		digest.SHA512.FromBytes(r.good): r.good,
 		digest.FromBytes(r.evil):        r.evil,
 	}
+	sigManifests := map[string][]byte{} // by tag
+	sign := func(body []byte) {
+		signed := digest.FromBytes(body)
+		payload := []byte(`{"critical":{"image":{"docker-manifest-digest":"` + signed.String() + `"}}}`)
+		sum := sha256.Sum256(payload)
+		sig, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.byDigest[signed] = body
+		sigManifests["sha256-"+signed.Encoded()+".sig"] = manifest(ocispec.Descriptor{
+			MediaType:   "application/vnd.dev.cosign.simplesigning.v1+json",
+			Annotations: map[string]string{"dev.cosignproject.cosign/signature": base64.StdEncoding.EncodeToString(sig)},
+		}, payload)
+	}
+	r.index, err = json.Marshal(ocispec.Index{
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: []ocispec.Descriptor{{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    digest.FromBytes(r.good), Size: int64(len(r.good)),
+			Platform: &ocispec.Platform{OS: "linux", Architecture: runtime.GOARCH},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign(r.good)
+	sign(r.index)
+	r.tagBodies = [][]byte{r.good}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		name := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
 		var body []byte
@@ -97,8 +119,8 @@ func newSwapRegistry(t *testing.T) *swapRegistry {
 			if len(r.tagBodies) > 1 {
 				r.tagBodies = r.tagBodies[1:]
 			}
-		case name == "sha256-"+signed.Encoded()+".sig":
-			body = sigManifest
+		case strings.HasSuffix(name, ".sig"):
+			body = sigManifests[name]
 		default:
 			body = r.byDigest[digest.Digest(name)]
 		}
@@ -106,11 +128,58 @@ func newSwapRegistry(t *testing.T) *swapRegistry {
 			http.NotFound(w, req)
 			return
 		}
+		if bytes.Equal(body, r.index) {
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+		}
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
 	r.host = strings.TrimPrefix(srv.URL, "http://")
+	jump := func(to []byte) []byte {
+		m := manifest(planLayer, []byte(`target "jump" { subplan = "`+r.host+`/plan@`+digest.FromBytes(to).String()+`" }`))
+		sign(m)
+		return m
+	}
+	r.jumpGood, r.jumpEvil = jump(r.good), jump(r.evil)
 	return r
+}
+
+// TestResolveTarget_SubplanSignature pins that the signature of a plan does
+// not stand for that of the plan it jumps to.
+func TestResolveTarget_SubplanSignature(t *testing.T) {
+	r := newSwapRegistry(t)
+	resolve := func(outer []byte) (*plan.Target, error) {
+		cmd := map[string]string{"cloudboot.plan": r.host + "/plan@" + digest.FromBytes(outer).String()}
+		got, _, err := resolveTarget(oci.NewClient(), cmd, nil, r.verifier)
+		return got, err
+	}
+	if got, err := resolve(r.jumpGood); err != nil || got.Name != "good" {
+		t.Errorf("signed subplan: target %+v, err = %v", got, err)
+	}
+	got, err := resolve(r.jumpEvil)
+	if err == nil || !strings.HasPrefix(err.Error(), "subplan ") || !strings.Contains(err.Error(), "plan signature") {
+		t.Errorf("unsigned subplan: target %+v, err = %v, want a refusal of its signature", got, err)
+	}
+}
+
+func TestUnpinnedRefs(t *testing.T) {
+	const tag = "reg.example/img:v1"
+	pinned := "reg.example/img@" + digest.FromString("x").String()
+	for _, tc := range []struct {
+		name   string
+		target plan.Target
+		want   []string
+	}{
+		{"nothing named", plan.Target{}, nil},
+		{"all by digest", plan.Target{Index: pinned, Kernel: pinned, Initrd: pinned, Modules: pinned}, nil},
+		{"all by tag", plan.Target{Index: tag, Kernel: tag, Initrd: tag, Modules: tag}, []string{"index", "kernel", "initrd", "modules"}},
+		{"no tag at all", plan.Target{Index: "reg.example/img"}, []string{"index"}},
+		{"one by tag", plan.Target{Kernel: pinned, Initrd: tag}, []string{"initrd"}},
+	} {
+		if got := unpinnedRefs(&tc.target); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
 }
 
 // TestPullPlan_OnlyTheVerifiedPlan pins that the plan init boots from is the
@@ -140,6 +209,13 @@ func TestPullPlan_OnlyTheVerifiedPlan(t *testing.T) {
 			ref: func(r *swapRegistry) string { return "@" + digest.FromBytes(r.good).String() }},
 		{name: "signed sha512 digest", want: "good",
 			ref: func(r *swapRegistry) string { return "@" + digest.SHA512.FromBytes(r.good).String() }},
+		{name: "signed index", want: "good",
+			setup: func(r *swapRegistry) { r.tagBodies = [][]byte{r.index} }},
+		{name: "signed index, its plan answered with another", wantErr: "manifest digest mismatch",
+			setup: func(r *swapRegistry) {
+				r.tagBodies = [][]byte{r.index}
+				r.byDigest[digest.FromBytes(r.good)] = r.evil
+			}},
 		{name: "missing tag", wantErr: "plan manifest",
 			setup: func(r *swapRegistry) { r.tagBodies = [][]byte{nil} }},
 	} {

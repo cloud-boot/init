@@ -25,6 +25,8 @@ const (
 
 	modeType    = 0o170000
 	modeRegular = 0o100000
+	modeChar    = 0o020000
+	modeBlock   = 0o060000
 )
 
 type Writer struct {
@@ -84,8 +86,12 @@ func (cw *Writer) WriteSymlink(name, target string, mode uint32) error {
 	return cw.writeEntry(h, uint64(len(target)), []byte(target))
 }
 
-// WriteNod writes a character or block device node entry.
+// WriteNod writes a character or block device node entry. mode must include
+// that type (0o020000 or 0o060000).
 func (cw *Writer) WriteNod(name string, mode uint32, major, minor uint32) error {
+	if t := mode & modeType; t != modeChar && t != modeBlock {
+		return fmt.Errorf("cpio: the mode of %q is %#o, not that of a device node", name, mode)
+	}
 	h := Header{Name: name, Mode: mode}
 	return cw.writeHeaderFull(h, 1, major, minor)
 }

@@ -105,8 +105,14 @@ func ParseRef(s string) (*Ref, error) {
 
 	repo := rest
 	ref := "latest"
-	if i := strings.LastIndex(rest, "@"); i >= 0 {
+	if i := strings.Index(rest, "@"); i >= 0 {
 		repo, ref = rest[:i], rest[i+1:]
+		// Only a digest follows "@". Anything else can be the end of
+		// "user:password@host/..." with a "/" in the password, whose start
+		// is then in host and would be printed by a connection error.
+		if err := digest.Digest(ref).Validate(); err != nil {
+			return nil, fmt.Errorf("image reference: no digest after \"@\": %w", err)
+		}
 	} else if i := strings.LastIndex(rest, ":"); i >= 0 {
 		repo, ref = rest[:i], rest[i+1:]
 	}
@@ -568,7 +574,7 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	if chal == "" {
 		return nil, errors.New("401 with no Www-Authenticate")
 	}
-	tok, err := c.fetchBearer(chal)
+	tok, err := c.fetchBearer(chal, req.URL.Scheme)
 	if err != nil {
 		return nil, err
 	}
@@ -628,8 +634,10 @@ func (c *Client) applyAuth(ref *Ref, req *http.Request) {
 	}
 }
 
-// fetchBearer parses Bearer realm=...,service=...,scope=... and obtains a token.
-func (c *Client) fetchBearer(chal string) (string, error) {
+// fetchBearer parses Bearer realm=...,service=...,scope=... and obtains a
+// token. scheme is the one the registry was asked over: one reached over HTTPS
+// cannot have the username and password sent to its realm in clear.
+func (c *Client) fetchBearer(chal, scheme string) (string, error) {
 	if !strings.HasPrefix(strings.ToLower(chal), "bearer ") {
 		return "", fmt.Errorf("unsupported challenge: %s", chal)
 	}
@@ -664,6 +672,9 @@ func (c *Client) fetchBearer(chal string) (string, error) {
 	u.Host = strings.TrimSuffix(u.Host, ":")
 	req := &http.Request{Method: "GET", URL: u, Header: http.Header{}}
 	if c.Username != "" || c.Password != "" {
+		if scheme == "https" && u.Scheme != "https" {
+			return "", fmt.Errorf("the registry is reached over https, but its token realm %s://%s is not: the credentials are not sent there", u.Scheme, u.Host)
+		}
 		req.SetBasicAuth(c.Username, c.Password)
 	}
 	resp, err := c.HTTP.Do(req)
@@ -716,5 +727,8 @@ func splitChallenge(s string) []string {
 
 func errStatus(r *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<10))
-	return fmt.Errorf("%s %s: %s", r.Request.Method, r.Request.URL, strings.TrimSpace(string(body)))
+	// The URL is the one that answered, after any redirect. Its query is left
+	// out: that of a blob store is a signature, good for downloading the blob.
+	u := url.URL{Scheme: r.Request.URL.Scheme, Host: r.Request.URL.Host, Path: r.Request.URL.Path}
+	return fmt.Errorf("%s %s: %s", r.Request.Method, u.String(), strings.TrimSpace(string(body)))
 }

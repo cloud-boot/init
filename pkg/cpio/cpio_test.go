@@ -105,6 +105,21 @@ func TestWriter_RoundTrip(t *testing.T) {
 	}
 }
 
+func TestWriteNod_Type(t *testing.T) {
+	for _, mode := range []uint32{0o020666, 0o060660} {
+		if err := NewWriter(&bytes.Buffer{}).WriteNod("dev/x", mode, 1, 3); err != nil {
+			t.Errorf("%#o: %v", mode, err)
+		}
+	}
+	for _, mode := range []uint32{0, 0o666, 0o010666, 0o040755, 0o100644, 0o120777} {
+		var buf bytes.Buffer
+		err := NewWriter(&buf).WriteNod("dev/x", mode, 1, 3)
+		if err == nil || !strings.Contains(err.Error(), "not that of a device node") || buf.Len() != 0 {
+			t.Errorf("%#o: err = %v, %d bytes written, want a refusal and none", mode, err, buf.Len())
+		}
+	}
+}
+
 // limitWriter accepts at most n bytes then returns an error on subsequent
 // writes. Used to exercise each error-return path in the writer state machine.
 type limitWriter struct{ n int }

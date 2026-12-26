@@ -56,7 +56,7 @@ func TestFetchBearer_SizeLimit(t *testing.T) {
 			_, _ = w.Write(b)
 		}))
 		defer srv.Close()
-		return NewClient().fetchBearer(`Bearer realm="` + srv.URL + `"`)
+		return NewClient().fetchBearer(`Bearer realm="`+srv.URL+`"`, "http")
 	}
 	if tok, err := fetch(padded(maxTokenBytes)); err != nil || tok != "t" {
 		t.Errorf("at the limit: token %q, err = %v", tok, err)
@@ -128,6 +128,10 @@ func TestErrorsDoNotPrintCredentials(t *testing.T) {
 		"password with a slash":   {"robot" + ":" + "hunter2/x" + "@" + "reg.invalid/r:t", "invalid checksum digest"},
 		"password read as a port": {"robot" + ":" + "hunter2" + "/r:t", "no valid URL"},
 		"password with an escape": {"robot" + ":" + "hunter2%zz" + "@" + "reg.invalid/r:t", "credentials before its host"},
+		// The start of such a password is a valid port.
+		"number and a slash":           {"robot" + ":" + "424242/x" + "@" + "reg.invalid/r", "invalid checksum digest"},
+		"number and a slash, digest":   {"robot" + ":" + "424242/x" + "@" + "reg.invalid/r@" + testDigest, "invalid checksum digest"},
+		"number and a slash, with tag": {"robot" + ":" + "424242/x" + "@" + "reg.invalid/r:t", "invalid checksum digest"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ref, err := ParseRef(tc.in)
@@ -135,9 +139,77 @@ func TestErrorsDoNotPrintCredentials(t *testing.T) {
 				_, _, err = NewClient().PullManifest(ref)
 			}
 			wantErr(t, err, tc.want)
-			if err != nil && strings.Contains(err.Error(), "hunter2") {
+			if err != nil && (strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "424242")) {
 				t.Errorf("the error prints the password: %v", err)
 			}
 		})
 	}
+}
+
+// TestErrStatus_NoQuery: a registry redirects to a blob store with a URL whose
+// query is a signature.
+func TestErrStatus_NoQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/store" {
+			http.Redirect(w, r, "/store?sig=hunter2", http.StatusTemporaryRedirect)
+			return
+		}
+		http.Error(w, "expired", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	_, err := NewClient().PullBlob(newRefForServer(t, srv, "r", "tag"), testDigest, io.Discard)
+	wantErr(t, err, "/store: expired")
+	if err != nil && strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("the error prints the query: %v", err)
+	}
+}
+
+// TestFetchBearer_CredentialsStayEncrypted: an https registry cannot have the
+// password sent in clear by naming an http token server.
+func TestFetchBearer_CredentialsStayEncrypted(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`{"token":"t"}`))
+	}))
+	defer srv.Close()
+	chal := `Bearer realm="` + srv.URL + `"`
+
+	for _, tc := range []struct {
+		name, user, pass, scheme string
+		refused                  bool
+	}{
+		{"both, https", "robot", "x", "https", true},
+		{"user only, https", "robot", "", "https", true},
+		{"password only, https", "", "x", "https", true},
+		{"none, https", "", "", "https", false},
+		{"both, http", "robot", "x", "http", false},
+	} {
+		requests = 0
+		c := NewClient()
+		c.Username, c.Password = tc.user, tc.pass
+		_, err := c.fetchBearer(chal, tc.scheme)
+		if tc.refused {
+			wantErr(t, err, "the credentials are not sent there")
+		} else if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if (requests == 0) != tc.refused {
+			t.Errorf("%s: %d request(s) to the token server", tc.name, requests)
+		}
+	}
+}
+
+func TestPullDescriptor_Empty(t *testing.T) {
+	ref, _ := serveBytes(t, nil)
+	desc := ocispec.Descriptor{Digest: testDigest}
+	if n, err := NewClient().PullDescriptor(ref, desc, io.Discard); err != nil || n != 0 {
+		t.Errorf("PullDescriptor: %d bytes, err = %v", n, err)
+	}
+	if b, err := NewClient().PullSmallBlob(ref, desc); err != nil || len(b) != 0 {
+		t.Errorf("PullSmallBlob: %q, err = %v", b, err)
+	}
+	ref, _ = serveBytes(t, []byte("x"))
+	_, err := NewClient().PullSmallBlob(ref, desc)
+	wantErr(t, err, "more than the size in the manifest")
 }

@@ -55,7 +55,7 @@ func TestParseRef(t *testing.T) {
 		{"127.0.0.1.example.net/r:t", "https", "127.0.0.1.example.net", "r", "t"},
 		{"127.0.0.10:5000/r:t", "https", "127.0.0.10:5000", "r", "t"},
 		{"localhost:x@example.net/r:t", "https", "localhost:x@example.net", "r", "t"},
-		{"r.example.com/p/r@sha256:abc", "https", "r.example.com", "p/r", "sha256:abc"},
+		{"r.example.com/p/r@" + testDigest, "https", "r.example.com", "p/r", testDigest},
 		{"r.example.com/r", "https", "r.example.com", "r", "latest"},
 	}
 	for _, c := range cases {
@@ -66,6 +66,16 @@ func TestParseRef(t *testing.T) {
 		if r.Scheme != c.scheme || r.Host != c.host || r.Repo != c.repo || r.Reference != c.ref {
 			t.Errorf("%s -> %+v want {%s,%s,%s,%s}", c.in, r, c.scheme, c.host, c.repo, c.ref)
 		}
+	}
+}
+
+// testDigest is that of the empty blob.
+const testDigest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+func TestParseRef_NoDigestAfterAt(t *testing.T) {
+	for _, in := range []string{"r.example.com/r@", "r.example.com/r@v1", "r.example.com/r@sha256:abc", "r.example.com/r@x@" + testDigest} {
+		_, err := ParseRef(in)
+		wantErr(t, err, `no digest after "@"`)
 	}
 }
 
@@ -794,21 +804,21 @@ func TestApplyAuth_NoTokenNoCreds(t *testing.T) {
 // Token retrieval helpers.
 func TestFetchBearer_UnsupportedScheme(t *testing.T) {
 	c := NewClient()
-	if _, err := c.fetchBearer("Digest realm=x"); err == nil {
+	if _, err := c.fetchBearer("Digest realm=x", "http"); err == nil {
 		t.Fatal("expected unsupported error")
 	}
 }
 
 func TestFetchBearer_MissingRealm(t *testing.T) {
 	c := NewClient()
-	if _, err := c.fetchBearer(`Bearer service="x"`); err == nil {
+	if _, err := c.fetchBearer(`Bearer service="x"`, "http"); err == nil {
 		t.Fatal("expected missing-realm error")
 	}
 }
 
 func TestFetchBearer_InvalidRealm(t *testing.T) {
 	c := NewClient()
-	if _, err := c.fetchBearer(`Bearer realm=::bad`); err == nil {
+	if _, err := c.fetchBearer(`Bearer realm=::bad`, "http"); err == nil {
 		t.Fatal("expected url-parse error")
 	}
 }
@@ -832,7 +842,7 @@ func TestFetchBearer_EmptyPort(t *testing.T) {
 			got = r.URL.Host
 			return nil, io.ErrUnexpectedEOF
 		})}
-		if _, err := c.fetchBearer(`Bearer realm="` + realm + `"`); err == nil {
+		if _, err := c.fetchBearer(`Bearer realm="`+realm+`"`, "http"); err == nil {
 			t.Errorf("%s: no error although nothing answered", realm)
 		}
 		if got != want {
@@ -847,7 +857,7 @@ func TestFetchBearer_HTTPNonOK(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewClient()
-	if _, err := c.fetchBearer(`Bearer realm="` + srv.URL + `"`); err == nil {
+	if _, err := c.fetchBearer(`Bearer realm="`+srv.URL+`"`, "http"); err == nil {
 		t.Fatal("expected non-200 error")
 	}
 }
@@ -858,7 +868,7 @@ func TestFetchBearer_AccessTokenFallback(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewClient()
-	tok, err := c.fetchBearer(`Bearer realm="` + srv.URL + `"`)
+	tok, err := c.fetchBearer(`Bearer realm="`+srv.URL+`"`, "http")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -873,7 +883,7 @@ func TestFetchBearer_BadJSON(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewClient()
-	if _, err := c.fetchBearer(`Bearer realm="` + srv.URL + `"`); err == nil {
+	if _, err := c.fetchBearer(`Bearer realm="`+srv.URL+`"`, "http"); err == nil {
 		t.Fatal("expected decode error")
 	}
 }
@@ -889,7 +899,7 @@ func TestFetchBearer_WithBasicAuth(t *testing.T) {
 	defer srv.Close()
 	c := NewClient()
 	c.Username, c.Password = "u", "p"
-	if _, err := c.fetchBearer(`Bearer realm="` + srv.URL + `"`); err != nil {
+	if _, err := c.fetchBearer(`Bearer realm="`+srv.URL+`"`, "http"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -903,7 +913,7 @@ func TestFetchBearer_SkipMalformedParam(t *testing.T) {
 	defer srv.Close()
 	c := NewClient()
 	chal := `Bearer realm="` + srv.URL + `",malformedparam,service="x"`
-	if _, err := c.fetchBearer(chal); err != nil {
+	if _, err := c.fetchBearer(chal, "http"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1307,7 +1317,7 @@ func TestFetchBearer_NetError(t *testing.T) {
 	closed := srv.URL
 	srv.Close()
 	c := NewClient()
-	if _, err := c.fetchBearer(`Bearer realm="` + closed + `"`); err == nil {
+	if _, err := c.fetchBearer(`Bearer realm="`+closed+`"`, "http"); err == nil {
 		t.Fatal("expected HTTP.Do error")
 	}
 }
