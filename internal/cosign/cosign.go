@@ -20,7 +20,6 @@
 package cosign
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -103,16 +102,16 @@ func (v *Verifier) Verify(c *oci.Client, ref *oci.Ref) error {
 			lastErr = fmt.Errorf("decode signature: %w", err)
 			continue
 		}
-		var body bytes.Buffer
-		if _, err := c.PullBlob(&sigRef, layer.Digest, &body); err != nil {
+		body, err := c.PullSmallBlob(&sigRef, layer)
+		if err != nil {
 			lastErr = fmt.Errorf("fetch payload: %w", err)
 			continue
 		}
-		if err := verifySignature(v.PublicKey, body.Bytes(), sig); err != nil {
+		if err := verifySignature(v.PublicKey, body, sig); err != nil {
 			lastErr = err
 			continue
 		}
-		if err := checkPayload(body.Bytes(), target); err != nil {
+		if err := checkPayload(body, target); err != nil {
 			lastErr = err
 			continue
 		}

@@ -43,7 +43,8 @@ func FuzzScrubCredentials(f *testing.F) {
 }
 
 // FuzzScrubPlanRef holds scrubPlanRef to what oci.ParseRef can fetch: a ref
-// kept verbatim must be one ParseRef refuses, any other must come out clean.
+// kept verbatim must be one ParseRef refuses, any other must come out clean
+// for ParseRef as well as for net/url.
 func FuzzScrubPlanRef(f *testing.F) {
 	userinfo := "robot" + ":" + "hunter2" + "@"
 	for _, s := range []string{
@@ -70,5 +71,10 @@ func FuzzScrubPlanRef(f *testing.F) {
 			asURL = "https://" + got
 		}
 		assertNoCredentialParts(t, in, got, asURL)
+		// ParseRef splits a ref on its own, not with net/url: what it
+		// would dial must be free of userinfo too.
+		if r, err := oci.ParseRef(got); err == nil && strings.Contains(r.Host, "@") {
+			t.Fatalf("%q -> %q, whose host ParseRef reads as %q", in, got, r.Host)
+		}
 	})
 }

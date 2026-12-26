@@ -50,6 +50,45 @@ func planRegistry(t *testing.T, plans func(host string) map[string]string) strin
 	return host
 }
 
+// TestResolveTarget_PathShapedPlanRef pins that a plan ref starting with
+// "/" is refused even when what follows names a plan that can be fetched:
+// boot-facts keeps such a ref verbatim, taking it for a local file.
+func TestResolveTarget_PathShapedPlanRef(t *testing.T) {
+	host := planRegistry(t, func(string) map[string]string {
+		return map[string]string{"direct": `target "leaf" { index = "reg.example/img:v1" }`}
+	})
+	setEmbeddedPlan(t, filepath.Join(t.TempDir(), "absent.hcl"))
+	cmd := map[string]string{"cloudboot.plan": "/x://" + host + "/direct:v1"}
+	got, _, err := resolveTarget(oci.NewClient(), cmd, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), `starts with "/"`) {
+		t.Errorf("target %+v, err = %v, want the refusal of a local path", got, err)
+	}
+}
+
+// TestFindAndPullLayer_AlteredBlob pins that a plan whose bytes are not the
+// ones the manifest names is refused, not returned.
+func TestFindAndPullLayer_AlteredBlob(t *testing.T) {
+	const signed, served = `target "good" {}`, `target "evil" {}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(served))
+	}))
+	t.Cleanup(srv.Close)
+	ref, err := oci.ParseRef(srv.URL + "/direct:v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &ocispec.Manifest{Layers: []ocispec.Descriptor{
+		{MediaType: oci.MediaTypePlan, Digest: digest.FromString(signed), Size: int64(len(signed))},
+	}}
+	b, err := findAndPullLayer(oci.NewClient(), ref, m, oci.MediaTypePlan, "plan")
+	if err == nil || !strings.HasPrefix(err.Error(), "plan blob: ") {
+		t.Errorf("err = %v, want a refusal of the plan blob", err)
+	}
+	if b != nil {
+		t.Errorf("returned %q along with the refusal", b)
+	}
+}
+
 func setEmbeddedPlan(t *testing.T, path string) {
 	t.Helper()
 	old := embeddedPlanPath

@@ -56,6 +56,16 @@ const (
 	MediaTypePlan     = "application/vnd.cloud-boot.plan.v1+hcl"
 )
 
+// Limits on what a server can make init hold in memory. init is PID 1 with no
+// swap: running out of memory there is a kernel panic. 4 MiB is the manifest
+// size the distribution spec asks registries to accept.
+const (
+	maxManifestBytes = 4 << 20
+	maxTokenBytes    = 1 << 20
+	// MaxSmallBlobBytes bounds the blobs PullSmallBlob returns.
+	MaxSmallBlobBytes = 4 << 20
+)
+
 // Ref describes a fully-parsed image reference.
 type Ref struct {
 	Scheme    string // http or https
@@ -83,7 +93,8 @@ func ParseRef(s string) (*Ref, error) {
 	}
 	slash := strings.Index(s, "/")
 	if slash < 0 {
-		return nil, fmt.Errorf("missing repository in %q", s)
+		// Not quoted: "user:password@host" also ends up here.
+		return nil, errors.New("image reference without a repository, want host/repository:tag")
 	}
 	host, rest := s[:slash], s[slash+1:]
 	if isLocalHost(host) {
@@ -218,6 +229,10 @@ func (c *Client) PullManifestForPlatform(ref *Ref, osName, arch string) (*ocispe
 		if chosen == nil {
 			return nil, nil, fmt.Errorf("no manifest in index for %s/%s", osName, arch)
 		}
+		// A digest without ":" would be fetched as a tag, unverified.
+		if err := chosen.Digest.Validate(); err != nil {
+			return nil, nil, fmt.Errorf("index entry digest %q: %w", chosen.Digest, err)
+		}
 		sub := *ref
 		sub.Reference = chosen.Digest.String()
 		return c.PullManifest(&sub)
@@ -254,7 +269,17 @@ func (c *Client) DescribeManifest(ref *Ref) (ocispec.Descriptor, error) {
 	}, nil
 }
 
+// fetchManifestRaw returns the bytes served for ref. When ref names a digest
+// (a tag cannot contain ":") the bytes are checked against it, so a registry
+// cannot answer a pinned reference with another manifest.
 func (c *Client) fetchManifestRaw(ref *Ref) (raw []byte, contentType string, err error) {
+	var want digest.Digest
+	if strings.Contains(ref.Reference, ":") {
+		want = digest.Digest(ref.Reference)
+		if err := want.Validate(); err != nil {
+			return nil, "", fmt.Errorf("manifest digest %q: %w", ref.Reference, err)
+		}
+	}
 	u := ref.base() + "/manifests/" + ref.Reference
 	resp, err := c.send(ref, "GET", u, http.Header{"Accept": {manifestAccept}}, nil)
 	if err != nil {
@@ -265,8 +290,16 @@ func (c *Client) fetchManifestRaw(ref *Ref) (raw []byte, contentType string, err
 		return nil, "", errStatus(resp)
 	}
 	contentType = resp.Header.Get("Content-Type")
-	raw, err = io.ReadAll(resp.Body)
-	return
+	raw, err = readLimited(resp.Body, maxManifestBytes)
+	if err != nil {
+		return nil, "", fmt.Errorf("read manifest: %w", err)
+	}
+	if want != "" {
+		if got := want.Algorithm().FromBytes(raw); got != want {
+			return nil, "", fmt.Errorf("manifest digest mismatch: got %s want %s", got, want)
+		}
+	}
+	return raw, contentType, nil
 }
 
 func isIndex(raw []byte, contentType string) bool {
@@ -311,6 +344,59 @@ func (c *Client) PullBlob(ref *Ref, d digest.Digest, w io.Writer) (int64, error)
 		return n, fmt.Errorf("digest mismatch: got %s want %s", got, d)
 	}
 	return n, nil
+}
+
+// PullDescriptor is PullBlob for a descriptor taken from a manifest: it also
+// stops, with an error, as soon as the registry sends more than desc.Size
+// bytes. The digest only convicts such a blob once all of it is written, and
+// init writes to a tmpfs: by then the machine may be out of memory.
+func (c *Client) PullDescriptor(ref *Ref, desc ocispec.Descriptor, w io.Writer) (int64, error) {
+	if desc.Size < 0 {
+		return 0, fmt.Errorf("blob %s: negative size %d", desc.Digest, desc.Size)
+	}
+	return c.PullBlob(ref, desc.Digest, &limitWriter{w: w, left: desc.Size})
+}
+
+// PullSmallBlob returns a blob meant to be held in memory (a plan, a
+// signature payload). One announced above MaxSmallBlobBytes is refused
+// before it is requested.
+func (c *Client) PullSmallBlob(ref *Ref, desc ocispec.Descriptor) ([]byte, error) {
+	if desc.Size > MaxSmallBlobBytes {
+		return nil, fmt.Errorf("blob %s: %d bytes, over the limit of %d", desc.Digest, desc.Size, MaxSmallBlobBytes)
+	}
+	var buf bytes.Buffer
+	if _, err := c.PullDescriptor(ref, desc, &buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// limitWriter passes at most left bytes on to w and fails on the write that
+// would exceed them.
+type limitWriter struct {
+	w    io.Writer
+	left int64
+}
+
+func (l *limitWriter) Write(b []byte) (int, error) {
+	if int64(len(b)) > l.left {
+		return 0, errors.New("the registry sent more than the size in the manifest")
+	}
+	n, err := l.w.Write(b)
+	l.left -= int64(n)
+	return n, err
+}
+
+// readLimited reads r to the end, and fails if that is more than limit bytes.
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("answer over the limit of %d bytes", limit)
+	}
+	return b, nil
 }
 
 // PushBlob uploads a blob via POST(start) + PUT(complete) (monolithic upload).
@@ -401,10 +487,23 @@ func (c *Client) putManifest(ref *Ref, raw []byte, mediaType string) (digest.Dig
 // nil then, and using it would panic, which in PID 1 is a kernel panic.
 //
 // http.NewRequest sets ContentLength and GetBody from a *bytes.Reader.
+//
+// Neither error below may quote the reference: its host part can hold a
+// password. Such a reference never worked (the credentials are dialled as
+// part of the host name), so it is refused before any other error, a failed
+// DNS lookup for one, gets to print it.
 func (c *Client) send(ref *Ref, method, u string, header http.Header, body io.Reader) (*http.Response, error) {
+	if strings.Contains(ref.Host, "@") {
+		return nil, errors.New("the reference has credentials before its host: give them as rd.cloudboot.user and rd.cloudboot.pass at boot, or REGISTRY_USERNAME and REGISTRY_PASSWORD")
+	}
 	req, err := http.NewRequest(method, u, body)
 	if err != nil {
-		return nil, err
+		// An EscapeError holds three characters, other causes more.
+		var esc url.EscapeError
+		if errors.As(err, &esc) {
+			return nil, fmt.Errorf("the reference forms no valid URL: %w", esc)
+		}
+		return nil, errors.New("the reference forms no valid URL")
 	}
 	for k, v := range header {
 		req.Header[k] = v
@@ -576,7 +675,11 @@ func (c *Client) fetchBearer(chal string) (string, error) {
 		Token       string `json:"token"`
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil {
+	b, err := readLimited(resp.Body, maxTokenBytes)
+	if err != nil {
+		return "", fmt.Errorf("read token: %w", err)
+	}
+	if err := json.NewDecoder(bytes.NewReader(b)).Decode(&tok); err != nil {
 		return "", err
 	}
 	if tok.Token != "" {

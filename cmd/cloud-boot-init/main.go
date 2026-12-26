@@ -547,6 +547,17 @@ func pullPlanFromOCI(c *oci.Client, planRef string, cmd map[string]string, v *co
 	if cmd["cloudboot.insecure"] == "1" {
 		ref.Scheme = "http"
 	}
+	if v != nil && !strings.Contains(ref.Reference, ":") {
+		// Pin the tag to the digest it names now: the signature check and
+		// the pull below are separate requests, and a registry could
+		// answer the second one with a plan nobody signed. A reference
+		// with ":" is a digest already, which the client checks.
+		d, err := c.DescribeManifest(ref)
+		if err != nil {
+			return nil, fmt.Errorf("plan manifest: %w", err)
+		}
+		ref.Reference = d.Digest.String()
+	}
 	if err := verifyManifest(v, c, ref, cmd["cloudboot.cosign"]); err != nil {
 		return nil, fmt.Errorf("plan signature: %w", err)
 	}
@@ -1318,6 +1329,12 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 		if label == "" {
 			label = "layer"
 		}
+		// The digest comes from the registry and ends up in a file name
+		// and on the kernel command line; Encoded() panics on a bad one.
+		if err := l.Digest.Validate(); err != nil {
+			errs[i] = fmt.Errorf("%s: digest %q: %w", label, l.Digest, err)
+			continue
+		}
 
 		// Modloop is pointed at, not downloaded — we hand the OCI blob
 		// URL to Alpine's init via cmdline (`modloop=<url>`) and let it
@@ -1376,7 +1393,7 @@ func pullArtifact(c *oci.Client, refStr string, insecure bool) (*pulled, error) 
 				return
 			}
 			pw := newProgressWriter(f, label, l.Size)
-			_, pullErr := c.PullBlob(ref, l.Digest, pw)
+			_, pullErr := c.PullDescriptor(ref, l, pw)
 			closeErr := f.Close()
 			if pullErr != nil {
 				errs[i] = fmt.Errorf("%s: pull: %w", label, pullErr)
@@ -1485,17 +1502,17 @@ func humanBytes(n int64) string {
 }
 
 // findAndPullLayer downloads the first layer in m matching the given mediaType
-// and returns its raw bytes.
+// and returns its raw bytes, at most oci.MaxSmallBlobBytes of them.
 func findAndPullLayer(c *oci.Client, ref *oci.Ref, m *ocispec.Manifest, mediaType, label string) ([]byte, error) {
 	for _, l := range m.Layers {
 		if l.MediaType != mediaType {
 			continue
 		}
-		var buf bytes.Buffer
-		if _, err := c.PullBlob(ref, l.Digest, &buf); err != nil {
+		b, err := c.PullSmallBlob(ref, l)
+		if err != nil {
 			return nil, fmt.Errorf("%s blob: %w", label, err)
 		}
-		return buf.Bytes(), nil
+		return b, nil
 	}
 	return nil, fmt.Errorf("%s: no layer with mediaType %s", label, mediaType)
 }
