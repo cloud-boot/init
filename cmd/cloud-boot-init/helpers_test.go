@@ -48,8 +48,8 @@ func TestWriteCpioEntries_PropagatesParentDirError(t *testing.T) {
 }
 
 // TestWriteCpioEntries_PropagatesFileEntryError pins the WriteFile
-// guard at writeCpioEntries line 188. Writes 1-8 succeed (two parent
-// dir headers). Write 9 — the first WriteFile byte — fails with a
+// guard in writeCpioEntries. Writes 1-8 succeed (two parent dir
+// entries, then the file's header). Write 9 — the file's name — fails with a
 // DISTINCT sentinel (io.ErrClosedPipe); any later write (what the
 // trailing cw.Close issues for the cpio trailer) fails with
 // io.ErrShortBuffer. With the guard in place the caller sees the
@@ -76,6 +76,32 @@ func TestWriteCpioEntries_PropagatesFileEntryError(t *testing.T) {
 	}
 	if errors.Is(err, io.ErrShortBuffer) {
 		t.Fatalf("writeCpioEntries err = %v, got Close's ErrShortBuffer (WriteFile guard dropped)", err)
+	}
+}
+
+// TestWriteCpioEntries_PropagatesCloseError pins the trailing
+// `return cw.Close()`. The writer accepts every entry and fails only the
+// write carrying the cpio trailer name, which Close alone issues, so the
+// test does not depend on how many writes an entry takes. Dropping
+// Close's error (`_ = cw.Close(); return nil`) returns nil and fails here.
+func TestWriteCpioEntries_PropagatesCloseError(t *testing.T) {
+	var sawFile, sawTrailer bool
+	fw := writerFunc(func(p []byte) (int, error) {
+		if string(p) == "a/b/file.json" {
+			sawFile = true
+		}
+		if string(p) == "TRAILER!!!" {
+			sawTrailer = true
+			return 0, io.ErrClosedPipe
+		}
+		return len(p), nil
+	})
+	err := writeCpioEntries(cpio.NewWriter(fw), "a/b/file.json", []byte("x"))
+	if !sawFile || !sawTrailer {
+		t.Fatalf("file entry written = %v, trailer reached = %v, want both", sawFile, sawTrailer)
+	}
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("writeCpioEntries err = %v, want io.ErrClosedPipe (Close)", err)
 	}
 }
 

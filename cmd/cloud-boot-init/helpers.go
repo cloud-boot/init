@@ -175,12 +175,8 @@ func writeCpioGzArchive(w io.Writer, dstName string, data []byte) error {
 // entry fails silently with ENOENT — the file never materialises.
 // Factored out (and taking a *cpio.Writer rather than an io.Writer)
 // so a test can wrap a failing io.Writer with cpio.NewWriter directly:
-// WriteDir and WriteFile each have a dedicated error-propagation test
-// that fails writes at a distinct index with a distinct sentinel error
-// so a dropped guard would surface the wrong error and fail the test.
-// The trailing cw.Close is covered indirectly — a swallowed Close
-// error would produce a malformed stream that
-// TestWrapAsCpioGz_EmitsParentDirs detects when it gunzips the output.
+// WriteDir, WriteFile and the trailing cw.Close each have a dedicated
+// error-propagation test (TestWriteCpioEntries_Propagates*Error).
 func writeCpioEntries(cw *cpio.Writer, dstName string, data []byte) error {
 	for i := 1; i < len(dstName); i++ {
 		if dstName[i] != '/' {
