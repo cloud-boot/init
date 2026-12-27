@@ -3,7 +3,7 @@ module github.com/cloud-boot/init
 go 1.27.5
 
 require (
-	github.com/cloud-boot/hcl2eval v0.1.1
+	github.com/cloud-boot/hcl2eval v0.4.0
 	github.com/go-bootloaders/systemd-boot v0.0.0-20261119001142-814f0e971943
 	github.com/go-fde/luks v0.5.2
 	github.com/go-filesystems/btrfs v0.7.4
