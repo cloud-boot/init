@@ -239,7 +239,9 @@ of scope for cloud-boot.
 | `cloudboot.lldp.tx=0`       | Disable LLDP transmit only |
 | `cloudboot.lldp.name=<text>`| LLDP system-name advertised by this host |
 | `cloudboot.cosign=enforce\|warn\|off` | Cosign policy when `/etc/cosign.pub` is present (default `enforce`). `warn` logs failures and continues; `off` skips verification entirely. |
-| `cloudboot.metadata.cosign=allow\|ignore` | Whether the JSON document at `cloudboot.metadata.url` may set `cloudboot.cosign` (default `ignore`, also for any other value). Read from the command line only, never from the document. See [Letting metadata change the Cosign policy](#letting-metadata-change-the-cosign-policy). |
+| `cloudboot.metadata.cosign=allow\|ignore` | Whether the JSON document at `cloudboot.metadata.url` may set `cloudboot.cosign` (default `ignore`, also for any other value). Read from the command line only, never from the document. See [What metadata may change](#what-metadata-may-change). |
+| `cloudboot.metadata.image=allow\|ignore` | On an image that holds a Cosign key, whether the metadata document may set `cloudboot.image` or an empty `cloudboot.plan`. Same default, and read from the command line only. |
+| `cloudboot.metadata.cmdline=allow\|ignore` | On an image that holds a Cosign key, whether the metadata document may set `cloudboot.cmdline`. Same default, and read from the command line only. |
 | `cloudboot.dns=ip,ip,…`     | Override DHCP-supplied DNS resolvers before the plan-fetch SRV lookup. Takes precedence over the plan's `dns = […]` field. Useful when the plan registry sits behind a private resolver. |
 | `ip=<klibc spec>`           | Static IPv4 instead of DHCP |
 | `rd.cloudboot.user=...`     | Registry basic-auth username |
@@ -525,24 +527,41 @@ disables verification entirely. Keyless (Fulcio + Rekor) verification is not
 yet supported — it would require online connectivity to Fulcio and Rekor at
 boot, plus X.509 OID-based identity validation.
 
-### Letting metadata change the Cosign policy
+### What metadata may change
 
-The JSON document at `cloudboot.metadata.url` overrides the command line, except
-for the Cosign policy: init ignores its `cosign` key and logs a warning. To let
-the document set the policy, put this on the image's command line:
+The document at `cloudboot.metadata.url`, JSON or HCL2, overrides the command
+line, except for the keys below. Init ignores them and logs a warning, unless the
+image's own command line allows them:
 
-```
-cloudboot.metadata.cosign=allow
-```
+| Key in the document | Ignored | To allow it |
+| --- | --- | --- |
+| `cosign` | always | `cloudboot.metadata.cosign=allow` |
+| `image`, or an empty `plan` | when the image holds a Cosign key | `cloudboot.metadata.image=allow` |
+| `cmdline` | when the image holds a Cosign key | `cloudboot.metadata.cmdline=allow` |
 
-Init then applies the key, and logs a warning when the value is `warn` or `off`.
-The document cannot set `metadata.cosign` itself. This setting covers the
-`cosign` key only: the document can still choose the plan, the target and the
-kernel command line.
+"Holds a Cosign key" means that `/etc/cosign.pub` is in the image, whatever
+`cloudboot.cosign` says. The reasons: no signature covers `cloudboot.image`, an
+empty `plan` makes init fall back to the embedded plan or, if there is none, to
+that image, and `cmdline` replaces the whole command line that a signed plan gives
+the next kernel.
 
-**Before upgrading:** earlier versions always applied the `cosign` key. After the
-upgrade, an image that holds a key uses the policy of its own command line,
-`enforce` by default. If your metadata sets `cosign`, check both cases:
+The document cannot set `metadata.cosign`, `metadata.image` or `metadata.cmdline`
+itself. It can still choose the target and name another plan. That plan goes
+through the same `cloudboot.cosign` policy as any other: `enforce` refuses it
+without a valid signature, `warn` only logs the failure, `off` checks nothing. When `cosign` is allowed, init logs a warning if the value is `warn` or
+`off`. The HCL2 form has no `cosign` or `image` key, and an empty value in it
+changes nothing.
+
+**Before upgrading**, if the image holds a key and your metadata sets `image`, an
+empty `plan` or `cmdline`: earlier versions applied them. Init now boots with the
+values of the image's command line and of the plan instead. The machine may boot
+another system than before, boot with other kernel arguments, or stop if the
+command line gives neither a plan nor an image and none is embedded. To keep the
+old behaviour, add the setting from the table to the image.
+
+**Before upgrading**, if your metadata sets `cosign`: earlier versions always
+applied it. After the upgrade, an image that holds a key uses the policy of its
+own command line, `enforce` by default. Check both cases:
 
 - Metadata says `warn` or `off`, the command line says `enforce` or nothing: init
   now refuses an unsigned plan. To keep the old behaviour, add

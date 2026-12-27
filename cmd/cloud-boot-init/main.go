@@ -36,6 +36,14 @@
 //		                              set cloudboot.cosign (default ignore, also
 //		                              for any other value). Read from the command
 //		                              line only, never from the document.
+//		cloudboot.metadata.image=allow|ignore  when /etc/cosign.pub is present,
+//		                              whether the metadata document may set
+//		                              cloudboot.image or an empty cloudboot.plan.
+//		                              Same default and same rule as above.
+//		cloudboot.metadata.cmdline=allow|ignore  when /etc/cosign.pub is present,
+//		                              whether the metadata document may set
+//		                              cloudboot.cmdline. Same default and same
+//		                              rule as above.
 //
 //		OpenStack Keystone application-credential auth (optional):
 //		cloudboot.openstack.auth-url=<https://keystone:5000/v3>
@@ -402,13 +410,13 @@ func newClient(cmd map[string]string) *oci.Client {
 	return c
 }
 
-// loadCosign reads /etc/cosign.pub (if present, embedded by cloud-boot-build) and
+// loadCosign reads cosignKeyPath (if present, embedded by cloud-boot-build) and
 // returns a Verifier. Absent file → nil, nil (signature verification off).
 func loadCosign(cmd map[string]string) (*cosign.Verifier, error) {
 	if cmd["cloudboot.cosign"] == "off" {
 		return nil, nil
 	}
-	pemBytes, err := os.ReadFile("/etc/cosign.pub")
+	pemBytes, err := os.ReadFile(cosignKeyPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
