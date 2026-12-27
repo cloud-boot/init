@@ -239,6 +239,7 @@ of scope for cloud-boot.
 | `cloudboot.lldp.tx=0`       | Disable LLDP transmit only |
 | `cloudboot.lldp.name=<text>`| LLDP system-name advertised by this host |
 | `cloudboot.cosign=enforce\|warn\|off` | Cosign policy when `/etc/cosign.pub` is present (default `enforce`). `warn` logs failures and continues; `off` skips verification entirely. |
+| `cloudboot.metadata.cosign=allow\|ignore` | Whether the JSON document at `cloudboot.metadata.url` may set `cloudboot.cosign` (default `ignore`, also for any other value). Read from the command line only, never from the document. See [Letting metadata change the Cosign policy](#letting-metadata-change-the-cosign-policy). |
 | `cloudboot.dns=ip,ip,…`     | Override DHCP-supplied DNS resolvers before the plan-fetch SRV lookup. Takes precedence over the plan's `dns = […]` field. Useful when the plan registry sits behind a private resolver. |
 | `ip=<klibc spec>`           | Static IPv4 instead of DHCP |
 | `rd.cloudboot.user=...`     | Registry basic-auth username |
@@ -523,6 +524,32 @@ cover plans named by tag. To prevent or limit that:
 disables verification entirely. Keyless (Fulcio + Rekor) verification is not
 yet supported — it would require online connectivity to Fulcio and Rekor at
 boot, plus X.509 OID-based identity validation.
+
+### Letting metadata change the Cosign policy
+
+The JSON document at `cloudboot.metadata.url` overrides the command line, except
+for the Cosign policy: init ignores its `cosign` key and logs a warning. To let
+the document set the policy, put this on the image's command line:
+
+```
+cloudboot.metadata.cosign=allow
+```
+
+Init then applies the key, and logs a warning when the value is `warn` or `off`.
+The document cannot set `metadata.cosign` itself. This setting covers the
+`cosign` key only: the document can still choose the plan, the target and the
+kernel command line.
+
+**Before upgrading:** earlier versions always applied the `cosign` key. After the
+upgrade, an image that holds a key uses the policy of its own command line,
+`enforce` by default. If your metadata sets `cosign`, check both cases:
+
+- Metadata says `warn` or `off`, the command line says `enforce` or nothing: init
+  now refuses an unsigned plan. To keep the old behaviour, add
+  `cloudboot.metadata.cosign=allow` to the image.
+- Metadata says `enforce`, the command line says `warn` or `off`: init now
+  **boots an unsigned plan**. Remove `cloudboot.cosign` from the command line, or
+  set it to `enforce`.
 
 ## Limitations / TODO
 

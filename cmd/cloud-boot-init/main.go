@@ -32,6 +32,10 @@
 //		cloudboot.metadata.token=<t>  optional Bearer token sent with the metadata
 //		                              fetch — for private endpoints. Auto-set
 //		                              when an OpenStack AC exchange succeeds.
+//		cloudboot.metadata.cosign=allow|ignore  whether the metadata document may
+//		                              set cloudboot.cosign (default ignore, also
+//		                              for any other value). Read from the command
+//		                              line only, never from the document.
 //
 //		OpenStack Keystone application-credential auth (optional):
 //		cloudboot.openstack.auth-url=<https://keystone:5000/v3>
