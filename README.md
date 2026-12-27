@@ -541,12 +541,14 @@ image's own command line allows them:
 
 "Holds a Cosign key" means that `/etc/cosign.pub` is in the image, whatever
 `cloudboot.cosign` says. The reasons: no signature covers `cloudboot.image`, an
-empty `plan` makes init fall back to it, and `cmdline` replaces the whole command
-line that a signed plan gives the next kernel.
+empty `plan` makes init fall back to the embedded plan or, if there is none, to
+that image, and `cmdline` replaces the whole command line that a signed plan gives
+the next kernel.
 
 The document cannot set `metadata.cosign`, `metadata.image` or `metadata.cmdline`
-itself. It can still name another plan, whose signature is checked, and choose the
-target. When `cosign` is allowed, init logs a warning if the value is `warn` or
+itself. It can still choose the target and name another plan. That plan goes
+through the same `cloudboot.cosign` policy as any other: `enforce` refuses it
+without a valid signature, `warn` only logs the failure, `off` checks nothing. When `cosign` is allowed, init logs a warning if the value is `warn` or
 `off`. The HCL2 form has no `cosign` or `image` key, and an empty value in it
 changes nothing.
 

@@ -262,6 +262,7 @@ func TestApplyMetadataOverrides_Unsigned(t *testing.T) {
 		{"cmdline", true, m{cmdline: "old"}, jsonDoc(`"cmdline":"new"`), m{cmdline: "old"}, `cmdline="new"` + needs + okCmd + "=allow"},
 		{"empty cmdline", true, m{cmdline: "old"}, jsonDoc(`"cmdline":""`), m{cmdline: "old"}, `cmdline=""` + needs + okCmd + "=allow"},
 		{"cmdline, unknown value", true, m{okCmd: "1"}, jsonDoc(`"cmdline":"new"`), m{okCmd: "1"}, `cmdline="new"` + needs + okCmd + "=allow"},
+		{"cmdline, other case", true, m{okCmd: "Allow"}, jsonDoc(`"cmdline":"new"`), m{okCmd: "Allow"}, `cmdline="new"` + needs + okCmd + "=allow"},
 		{"cmdline, image allowed", true, m{okImage: "allow"}, jsonDoc(`"cmdline":"new"`), m{okImage: "allow"}, `cmdline="new"` + needs + okCmd + "=allow"},
 		{"cmdline, allowed", true, m{okCmd: "allow", cmdline: "old"}, jsonDoc(`"cmdline":"new"`), m{okCmd: "allow", cmdline: "new"}, ""},
 		{"cmdline, no key", false, m{}, jsonDoc(`"cmdline":"new"`), m{cmdline: "new"}, ""},
@@ -302,6 +303,14 @@ func TestApplyMetadataOverrides_Unsigned(t *testing.T) {
 				t.Errorf("log misses %q: %s", tc.log, logs.String())
 			}
 		})
+	}
+}
+
+// TestCosignKeyPath pins the path cloud-boot-build writes the key to: with
+// any other default, init would find no key and verify nothing.
+func TestCosignKeyPath(t *testing.T) {
+	if want := "/etc/cosign.pub"; cosignKeyPath != want {
+		t.Errorf("cosignKeyPath = %q, want %q", cosignKeyPath, want)
 	}
 }
 
