@@ -233,7 +233,7 @@ of scope for cloud-boot.
 | `cloudboot.image=<ref>`     | OCI ref of a single all-in-one image (legacy) |
 | `cloudboot.target=<name>`   | Plan target selector |
 | `cloudboot.cmdline=<text>`  | Override the cmdline for the chained kernel (OCI or disk mode) |
-| `cloudboot.insecure=1`      | Allow plain HTTP for the plan reference. Without it, HTTPS is used unless the reference starts with `http://` or its host is exactly `localhost` or `127.0.0.1` (any port). |
+| `cloudboot.insecure=1`      | Use plain HTTP for the plan, the target's artifacts and the `{{.RegistryBase}}` URL given to the next kernel. Without it, HTTPS is used unless the reference starts with `http://` or its host is exactly `localhost` or `127.0.0.1` (any port). |
 | `cloudboot.lldp=0`          | Disable LLDP listen + transmit |
 | `cloudboot.lldp.wait=<dur>` | LLDP receive timeout (default `10s`) |
 | `cloudboot.lldp.tx=0`       | Disable LLDP transmit only |
@@ -242,6 +242,7 @@ of scope for cloud-boot.
 | `cloudboot.metadata.cosign=allow\|ignore` | Whether the JSON document at `cloudboot.metadata.url` may set `cloudboot.cosign` (default `ignore`, also for any other value). Read from the command line only, never from the document. See [What metadata may change](#what-metadata-may-change). |
 | `cloudboot.metadata.image=allow\|ignore` | On an image that holds a Cosign key, whether the metadata document may set `cloudboot.image` or an empty `cloudboot.plan`. Same default, and read from the command line only. |
 | `cloudboot.metadata.cmdline=allow\|ignore` | On an image that holds a Cosign key, whether the metadata document may set `cloudboot.cmdline`. Same default, and read from the command line only. |
+| `cloudboot.metadata.insecure=allow\|ignore` | On an image that holds a Cosign key, whether the metadata document may set `cloudboot.insecure`. Same default, and read from the command line only. |
 | `cloudboot.dns=ip,ip,…`     | Override DHCP-supplied DNS resolvers before the plan-fetch SRV lookup. Takes precedence over the plan's `dns = […]` field. Useful when the plan registry sits behind a private resolver. |
 | `ip=<klibc spec>`           | Static IPv4 instead of DHCP |
 | `rd.cloudboot.user=...`     | Registry basic-auth username |
@@ -538,18 +539,23 @@ image's own command line allows them:
 | `cosign` | always | `cloudboot.metadata.cosign=allow` |
 | `image`, or an empty `plan` | when the image holds a Cosign key | `cloudboot.metadata.image=allow` |
 | `cmdline` | when the image holds a Cosign key | `cloudboot.metadata.cmdline=allow` |
+| `insecure` | when the image holds a Cosign key | `cloudboot.metadata.insecure=allow` |
 
 "Holds a Cosign key" means that `/etc/cosign.pub` is in the image, whatever
 `cloudboot.cosign` says. The reasons: no signature covers `cloudboot.image`, an
 empty `plan` makes init fall back to the embedded plan or, if there is none, to
-that image, and `cmdline` replaces the whole command line that a signed plan gives
-the next kernel.
+that image, `cmdline` replaces the whole command line that a signed plan gives
+the next kernel, and `insecure=1` switches to plain HTTP the registry URLs that
+this kernel may download its root filesystem from, which init does not check.
 
-The document cannot set `metadata.cosign`, `metadata.image` or `metadata.cmdline`
-itself. It can still choose the target and name another plan. That plan goes
+The document cannot set `metadata.cosign`, `metadata.image`, `metadata.cmdline` or
+`metadata.insecure` itself. It can still choose the target and name another plan,
+even one whose reference starts with `http://`: that covers the download of the
+plan only, not of the artifacts it names. That plan goes
 through the same `cloudboot.cosign` policy as any other: `enforce` refuses it
-without a valid signature, `warn` only logs the failure, `off` checks nothing. When `cosign` is allowed, init logs a warning if the value is `warn` or
-`off`. The HCL2 form has no `cosign` or `image` key, and an empty value in it
+without a valid signature, `warn` only logs the failure, `off` checks nothing.
+When `cosign` is allowed, init logs a warning if the value is `warn` or `off`. The
+HCL2 form has no `cosign`, `image` or `insecure` key, and an empty value in it
 changes nothing.
 
 **Before upgrading**, if the image holds a key and your metadata sets `image`, an
@@ -558,6 +564,16 @@ values of the image's command line and of the plan instead. The machine may boot
 another system than before, boot with other kernel arguments, or stop if the
 command line gives neither a plan nor an image and none is embedded. To keep the
 old behaviour, add the setting from the table to the image.
+
+**Before upgrading**, if the image holds a key and your metadata sets `insecure`:
+earlier versions applied it. Init now uses the value of the image's command line.
+Check both cases:
+
+- Metadata says `1`, the command line does not: init now uses HTTPS, and fails if
+  the registry only speaks HTTP. To keep the old behaviour, add
+  `cloudboot.metadata.insecure=allow` to the image.
+- Metadata says anything else, for example `0`, and the command line says `1`:
+  init now **uses plain HTTP**. Remove `cloudboot.insecure` from the command line.
 
 **Before upgrading**, if your metadata sets `cosign`: earlier versions always
 applied it. After the upgrade, an image that holds a key uses the policy of its
