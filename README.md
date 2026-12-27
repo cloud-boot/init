@@ -504,6 +504,21 @@ When a key is present, init logs a warning for each artifact the chosen target
 names by tag, `cloudboot.image=` included: no signature covers what the
 registry serves for it. It still boots it.
 
+A signature says that the holder of the key signed this manifest. It does not
+say which repository or tag the manifest belongs to, nor that it is the latest:
+init does not compare the repository name written in the signature, and a
+signature has no expiry. When `cloudboot.plan=`, or a `subplan` in a plan, names
+a tag, whoever controls the registry can therefore serve any plan signed with
+the same key, an older one or another repository's. The warning above does not
+cover plans named by tag. To prevent or limit that:
+
+- name the plan by digest, `cloudboot.plan=registry/boot/plan@sha256:...`, and
+  every `subplan` it leads to. A metadata document can replace `cloudboot.plan`:
+  the digest has to be in that document too if it names a plan;
+- where a plan has to follow a tag, use one key per group of machines that may
+  boot the same plans, so one boot image per group: init reads a single key. An
+  older plan of that group is still accepted.
+
 `cloudboot.cosign=warn` logs verification failures and continues; `cloudboot.cosign=off`
 disables verification entirely. Keyless (Fulcio + Rekor) verification is not
 yet supported — it would require online connectivity to Fulcio and Rekor at
