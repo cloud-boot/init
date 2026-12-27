@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -196,6 +199,119 @@ func TestApplyMetadataOverrides_Cosign(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// setCosignKey points cosignKeyPath at a file that exists or not.
+func setCosignKey(t *testing.T, present bool) {
+	t.Helper()
+	old := cosignKeyPath
+	t.Cleanup(func() { cosignKeyPath = old })
+	cosignKeyPath = filepath.Join(t.TempDir(), "cosign.pub")
+	if !present {
+		return
+	}
+	if err := os.WriteFile(cosignKeyPath, []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestApplyMetadataOverrides_Unsigned pins who decides whether a metadata
+// document may set image, an empty plan or cmdline on an image that holds a
+// Cosign key: that image's command line, never the document. Both document
+// forms are covered.
+func TestApplyMetadataOverrides_Unsigned(t *testing.T) {
+	const (
+		plan    = "cloudboot.plan"
+		image   = "cloudboot.image"
+		cmdline = "cloudboot.cmdline"
+		okImage = "cloudboot.metadata.image"
+		okCmd   = "cloudboot.metadata.cmdline"
+
+		needs     = " ignored: the image holds a Cosign key and its command line does not set "
+		onlyImage = " ignored: only the image's command line can set it"
+	)
+	type m = map[string]string
+	hclDoc := func(attrs string) string {
+		return "#guest-init\ncloudboot {\n  target = \"primary\"\n  " + attrs + "\n}\n"
+	}
+	jsonDoc := func(keys string) string {
+		return `{"cloudboot":{"target":"primary",` + keys + `}}`
+	}
+	for _, tc := range []struct {
+		name string
+		key  bool
+		cmd  m
+		doc  string
+		want m      // settings afterwards, besides target
+		log  string // the only warning, "" for none
+	}{
+		{"image", true, m{plan: "p"}, jsonDoc(`"image":"i"`), m{plan: "p"}, `image="i"` + needs + okImage + "=allow"},
+		{"image replaces image", true, m{image: "old"}, jsonDoc(`"image":"i"`), m{image: "old"}, `image="i"` + needs + okImage + "=allow"},
+		{"image, ignore", true, m{okImage: "ignore"}, jsonDoc(`"image":"i"`), m{okImage: "ignore"}, `image="i"` + needs + okImage + "=allow"},
+		{"image, unknown value", true, m{okImage: "Allow"}, jsonDoc(`"image":"i"`), m{okImage: "Allow"}, `image="i"` + needs + okImage + "=allow"},
+		{"image, cmdline allowed", true, m{okCmd: "allow"}, jsonDoc(`"image":"i"`), m{okCmd: "allow"}, `image="i"` + needs + okImage + "=allow"},
+		{"image, allowed", true, m{okImage: "allow"}, jsonDoc(`"image":"i"`), m{okImage: "allow", image: "i"}, ""},
+		{"image, no key", false, m{}, jsonDoc(`"image":"i"`), m{image: "i"}, ""},
+
+		{"empty plan", true, m{plan: "p", image: "i"}, jsonDoc(`"plan":""`), m{plan: "p", image: "i"}, `plan=""` + needs + okImage + "=allow"},
+		{"empty plan, allowed", true, m{plan: "p", okImage: "allow"}, jsonDoc(`"plan":""`), m{plan: "", okImage: "allow"}, ""},
+		{"empty plan, no key", false, m{plan: "p"}, jsonDoc(`"plan":""`), m{plan: ""}, ""},
+		{"other plan", true, m{plan: "p"}, jsonDoc(`"plan":"q"`), m{plan: "q"}, ""},
+
+		{"cmdline", true, m{cmdline: "old"}, jsonDoc(`"cmdline":"new"`), m{cmdline: "old"}, `cmdline="new"` + needs + okCmd + "=allow"},
+		{"empty cmdline", true, m{cmdline: "old"}, jsonDoc(`"cmdline":""`), m{cmdline: "old"}, `cmdline=""` + needs + okCmd + "=allow"},
+		{"cmdline, unknown value", true, m{okCmd: "1"}, jsonDoc(`"cmdline":"new"`), m{okCmd: "1"}, `cmdline="new"` + needs + okCmd + "=allow"},
+		{"cmdline, image allowed", true, m{okImage: "allow"}, jsonDoc(`"cmdline":"new"`), m{okImage: "allow"}, `cmdline="new"` + needs + okCmd + "=allow"},
+		{"cmdline, allowed", true, m{okCmd: "allow", cmdline: "old"}, jsonDoc(`"cmdline":"new"`), m{okCmd: "allow", cmdline: "new"}, ""},
+		{"cmdline, no key", false, m{}, jsonDoc(`"cmdline":"new"`), m{cmdline: "new"}, ""},
+
+		{"the document cannot allow image", true, m{}, jsonDoc(`"metadata.image":"allow"`), m{}, `metadata.image="allow"` + onlyImage},
+		{"the document cannot allow cmdline", true, m{}, jsonDoc(`"metadata.cmdline":"allow"`), m{}, `metadata.cmdline="allow"` + onlyImage},
+		{"nor without a key", false, m{}, jsonDoc(`"metadata.cmdline":"allow"`), m{}, `metadata.cmdline="allow"` + onlyImage},
+		{"another empty key", true, m{"cloudboot.menu": "1"}, jsonDoc(`"menu":""`), m{"cloudboot.menu": ""}, ""},
+
+		{"HCL2 cmdline", true, m{cmdline: "old"}, hclDoc(`cmdline = "new"`), m{cmdline: "old"}, `cmdline="new"` + needs + okCmd + "=allow"},
+		{"HCL2 cmdline, allowed", true, m{okCmd: "allow"}, hclDoc(`cmdline = "new"`), m{okCmd: "allow", cmdline: "new"}, ""},
+		{"HCL2 cmdline, no key", false, m{}, hclDoc(`cmdline = "new"`), m{cmdline: "new"}, ""},
+		{"HCL2 empty values", true, m{plan: "p", cmdline: "old"}, hclDoc("plan = \"\"\n  cmdline = \"\""), m{plan: "p", cmdline: "old"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setCosignKey(t, tc.key)
+			logs := captureLog(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, tc.doc)
+			}))
+			defer srv.Close()
+
+			if err := applyMetadataOverrides(srv.URL, tc.cmd); err != nil {
+				t.Fatal(err)
+			}
+			tc.want["cloudboot.target"] = "primary"
+			if !maps.Equal(tc.cmd, tc.want) {
+				t.Errorf("settings = %q, want %q", tc.cmd, tc.want)
+			}
+			warnings := 0
+			if tc.log != "" {
+				warnings = 1
+			}
+			if got := strings.Count(logs.String(), "WARNING"); got != warnings {
+				t.Errorf("%d warnings, want %d: %s", got, warnings, logs.String())
+			}
+			if !strings.Contains(logs.String(), tc.log) {
+				t.Errorf("log misses %q: %s", tc.log, logs.String())
+			}
+		})
+	}
+}
+
+// TestMetadataPolicyUnreadableKey: a key whose presence cannot be
+// established counts as present.
+func TestMetadataPolicyUnreadableKey(t *testing.T) {
+	setCosignKey(t, true)
+	cosignKeyPath = filepath.Join(cosignKeyPath, "below-a-file")
+	if p := metadataPolicyOf(map[string]string{}); p.image || p.cmdline {
+		t.Errorf("policy = %+v, want image and cmdline refused", p)
 	}
 }
 

@@ -109,36 +109,30 @@ func (cb *cloudbootBlock) applyTo(cmd map[string]string) {
 	if cb == nil {
 		return
 	}
-	setOverride(cmd, "cloudboot.plan", cb.Plan)
-	setOverride(cmd, "cloudboot.target", cb.Target)
-	setOverride(cmd, "cloudboot.cmdline", cb.Cmdline)
-	setOverride(cmd, "cloudboot.keymap", cb.Keymap)
-	setOverride(cmd, "cloudboot.menu", cb.Menu)
-	setOverride(cmd, "cloudboot.exit", cb.Exit)
+	policy := metadataPolicyOf(cmd)
+	setOverride(cmd, policy, "cloudboot.plan", cb.Plan)
+	setOverride(cmd, policy, "cloudboot.target", cb.Target)
+	setOverride(cmd, policy, "cloudboot.cmdline", cb.Cmdline)
+	setOverride(cmd, policy, "cloudboot.keymap", cb.Keymap)
+	setOverride(cmd, policy, "cloudboot.menu", cb.Menu)
+	setOverride(cmd, policy, "cloudboot.exit", cb.Exit)
 	if m := cb.Metadata; m != nil {
-		setOverride(cmd, "cloudboot.metadata.url", m.URL)
-		setOverride(cmd, "cloudboot.metadata.token", m.Token)
+		setOverride(cmd, policy, "cloudboot.metadata.url", m.URL)
+		setOverride(cmd, policy, "cloudboot.metadata.token", m.Token)
 	}
 }
 
-// setOverride applies v to cmd[key] when v is non-empty, logging in
-// the same shape as the JSON path. Empty values are left alone so an
-// absent HCL attribute never clears a cmdline knob (the JSON path has
-// the same behaviour: a missing JSON key never clears a cmd[] entry).
-// Values for secret keys are redacted in the log line so a bearer
-// token never reaches stdout, syslog or the serial console.
-func setOverride(cmd map[string]string, key, v string) {
+// setOverride applies v to cmd[key] when v is non-empty and the policy
+// allows it, through the same function as the JSON path. Empty values
+// are left alone so an absent HCL attribute never clears a cmdline knob
+// (the JSON path has the same behaviour: a missing JSON key never clears
+// a cmd[] entry). Values for secret keys are redacted in the log line so
+// a bearer token never reaches stdout, syslog or the serial console.
+func setOverride(cmd map[string]string, policy metadataPolicy, key, v string) {
 	if v == "" {
 		return
 	}
-	old := cmd[key]
-	cmd[key] = v
-	switch {
-	case old == "":
-		log.Printf("metadata: %s=%s (was unset)", key, logValue(key, v))
-	case old != v:
-		log.Printf("metadata: %s=%s (overrides cmdline %s)", key, logValue(key, v), logValue(key, old))
-	}
+	policy.override(cmd, key, v)
 }
 
 // isSecretKey reports whether a cmdline knob's value is sensitive and

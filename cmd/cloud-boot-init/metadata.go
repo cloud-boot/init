@@ -35,9 +35,15 @@ package main
 // picks it up next boot without rebuilding the boot.iso. That's
 // the whole point of metadata.
 //
-// One exception: `cosign` is ignored, with a warning in the log,
-// unless the image's command line holds `cloudboot.metadata.cosign=allow`.
-// The document cannot set `metadata.cosign` itself.
+// Exceptions, each ignored with a warning in the log unless the
+// image's command line allows it:
+//   - `cosign`: needs `cloudboot.metadata.cosign=allow`;
+//   - `image` and an empty `plan`, when the image holds a Cosign key:
+//     need `cloudboot.metadata.image=allow`;
+//   - `cmdline`, when the image holds a Cosign key: needs
+//     `cloudboot.metadata.cmdline=allow`.
+//
+// The document can set none of these three `metadata.*` keys itself.
 //
 // Auth: not handled here yet. For private metadata endpoints,
 // pass a bearer token via `cloudboot.metadata.token=<...>` (sent
@@ -53,6 +59,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 )
 
@@ -103,26 +111,82 @@ func applyMetadataOverrides(url string, cmd map[string]string) error {
 		log.Printf("metadata: no `cloudboot` block in payload — nothing to override")
 		return nil
 	}
-	allowCosign := cmd["cloudboot.metadata.cosign"] == "allow"
+	policy := metadataPolicyOf(cmd)
 	for k, v := range doc.Cloudboot {
-		full := "cloudboot." + k
-		switch {
-		case full == "cloudboot.metadata.cosign":
-			log.Printf("metadata: WARNING: metadata.cosign=%q ignored: only the image's command line can set it", v)
-			continue
-		case full == "cloudboot.cosign" && !allowCosign:
-			log.Printf("metadata: WARNING: cosign=%q ignored: the image's command line does not set cloudboot.metadata.cosign=allow", v)
-			continue
-		case full == "cloudboot.cosign" && (v == "off" || v == "warn"):
-			log.Printf("metadata: WARNING: cosign=%q weakens signature verification (allowed by cloudboot.metadata.cosign=allow)", v)
-		}
-		old := cmd[full]
-		cmd[full] = v
-		if old == "" {
-			log.Printf("metadata: %s=%s (was unset)", full, logValue(full, v))
-		} else if old != v {
-			log.Printf("metadata: %s=%s (overrides cmdline %s)", full, logValue(full, v), logValue(full, old))
-		}
+		policy.override(cmd, "cloudboot."+k, v)
 	}
 	return nil
+}
+
+// cosignKeyPath is where cloud-boot-build writes the public key.
+//
+// A var rather than a const so tests can point it at a temp file.
+var cosignKeyPath = "/etc/cosign.pub"
+
+// metadataPolicy says which guarded keys a metadata document may set.
+type metadataPolicy struct {
+	cosign  bool // cosign
+	image   bool // image, and an empty plan
+	cmdline bool // cmdline
+}
+
+// metadataPolicyOf reads the policy from the image's command line. It must
+// run before any key of the document is applied to cmd. Without a Cosign key
+// nothing init boots is verified, so image and cmdline stay open; a key that
+// cannot be read counts as present.
+func metadataPolicyOf(cmd map[string]string) metadataPolicy {
+	_, err := os.Stat(cosignKeyPath)
+	noKey := os.IsNotExist(err)
+	return metadataPolicy{
+		cosign:  cmd["cloudboot.metadata.cosign"] == "allow",
+		image:   noKey || cmd["cloudboot.metadata.image"] == "allow",
+		cmdline: noKey || cmd["cloudboot.metadata.cmdline"] == "allow",
+	}
+}
+
+// refusal returns why the document may not set key to v, or "" if it may.
+func (p metadataPolicy) refusal(key, v string) string {
+	const unless = "the image holds a Cosign key and its command line does not set "
+	switch key {
+	case "cloudboot.metadata.cosign", "cloudboot.metadata.image", "cloudboot.metadata.cmdline":
+		return "only the image's command line can set it"
+	case "cloudboot.cosign":
+		if !p.cosign {
+			return "the image's command line does not set cloudboot.metadata.cosign=allow"
+		}
+	case "cloudboot.image":
+		if !p.image {
+			return unless + "cloudboot.metadata.image=allow"
+		}
+	case "cloudboot.plan":
+		// Without a plan, init falls back to cloudboot.image.
+		if v == "" && !p.image {
+			return unless + "cloudboot.metadata.image=allow"
+		}
+	case "cloudboot.cmdline":
+		if !p.cmdline {
+			return unless + "cloudboot.metadata.cmdline=allow"
+		}
+	}
+	return ""
+}
+
+// override sets cmd[key] to v, or logs why the policy refuses it. Both
+// document forms, JSON and HCL2, go through it.
+func (p metadataPolicy) override(cmd map[string]string, key, v string) {
+	if why := p.refusal(key, v); why != "" {
+		log.Printf("metadata: WARNING: %s=%q ignored: %s", strings.TrimPrefix(key, "cloudboot."), v, why)
+		return
+	}
+	if key == "cloudboot.cosign" && (v == "off" || v == "warn") {
+		log.Printf("metadata: WARNING: cosign=%q weakens signature verification (allowed by cloudboot.metadata.cosign=allow)", v)
+	}
+	old := cmd[key]
+	cmd[key] = v
+	switch {
+	case old == "":
+		log.Printf("metadata: %s=%s (was unset)", key, logValue(key, v))
+	case old != v:
+		log.Printf("metadata: %s=%s (overrides cmdline %s)", key, logValue(key, v), logValue(key, old))
+	}
 }
