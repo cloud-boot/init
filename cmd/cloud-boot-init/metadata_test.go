@@ -217,16 +217,18 @@ func setCosignKey(t *testing.T, present bool) {
 }
 
 // TestApplyMetadataOverrides_Unsigned pins who decides whether a metadata
-// document may set image, an empty plan or cmdline on an image that holds a
-// Cosign key: that image's command line, never the document. Both document
-// forms are covered.
+// document may set image, an empty plan, cmdline or insecure on an image that
+// holds a Cosign key: that image's command line, never the document. Both
+// document forms are covered.
 func TestApplyMetadataOverrides_Unsigned(t *testing.T) {
 	const (
-		plan    = "cloudboot.plan"
-		image   = "cloudboot.image"
-		cmdline = "cloudboot.cmdline"
-		okImage = "cloudboot.metadata.image"
-		okCmd   = "cloudboot.metadata.cmdline"
+		plan     = "cloudboot.plan"
+		image    = "cloudboot.image"
+		cmdline  = "cloudboot.cmdline"
+		insecure = "cloudboot.insecure"
+		okImage  = "cloudboot.metadata.image"
+		okCmd    = "cloudboot.metadata.cmdline"
+		okHTTP   = "cloudboot.metadata.insecure"
 
 		needs     = " ignored: the image holds a Cosign key and its command line does not set "
 		onlyImage = " ignored: only the image's command line can set it"
@@ -267,6 +269,17 @@ func TestApplyMetadataOverrides_Unsigned(t *testing.T) {
 		{"cmdline, allowed", true, m{okCmd: "allow", cmdline: "old"}, jsonDoc(`"cmdline":"new"`), m{okCmd: "allow", cmdline: "new"}, ""},
 		{"cmdline, no key", false, m{}, jsonDoc(`"cmdline":"new"`), m{cmdline: "new"}, ""},
 
+		{"insecure", true, m{}, jsonDoc(`"insecure":"1"`), m{}, `insecure="1"` + needs + okHTTP + "=allow"},
+		{"insecure off", true, m{insecure: "1"}, jsonDoc(`"insecure":"0"`), m{insecure: "1"}, `insecure="0"` + needs + okHTTP + "=allow"},
+		{"insecure, ignore", true, m{okHTTP: "ignore"}, jsonDoc(`"insecure":"1"`), m{okHTTP: "ignore"}, `insecure="1"` + needs + okHTTP + "=allow"},
+		{"insecure, other case", true, m{okHTTP: "Allow"}, jsonDoc(`"insecure":"1"`), m{okHTTP: "Allow"}, `insecure="1"` + needs + okHTTP + "=allow"},
+		{"insecure, others allowed", true, m{okImage: "allow", okCmd: "allow"}, jsonDoc(`"insecure":"1"`), m{okImage: "allow", okCmd: "allow"}, `insecure="1"` + needs + okHTTP + "=allow"},
+		{"insecure, allowed", true, m{okHTTP: "allow"}, jsonDoc(`"insecure":"1"`), m{okHTTP: "allow", insecure: "1"}, ""},
+		{"insecure, no key", false, m{}, jsonDoc(`"insecure":"1"`), m{insecure: "1"}, ""},
+		{"image, insecure allowed", true, m{okHTTP: "allow"}, jsonDoc(`"image":"i"`), m{okHTTP: "allow"}, `image="i"` + needs + okImage + "=allow"},
+		{"cmdline, insecure allowed", true, m{okHTTP: "allow"}, jsonDoc(`"cmdline":"new"`), m{okHTTP: "allow"}, `cmdline="new"` + needs + okCmd + "=allow"},
+
+		{"the document cannot allow insecure", true, m{}, jsonDoc(`"metadata.insecure":"allow"`), m{}, `metadata.insecure="allow"` + onlyImage},
 		{"the document cannot allow image", true, m{}, jsonDoc(`"metadata.image":"allow"`), m{}, `metadata.image="allow"` + onlyImage},
 		{"the document cannot allow cmdline", true, m{}, jsonDoc(`"metadata.cmdline":"allow"`), m{}, `metadata.cmdline="allow"` + onlyImage},
 		{"nor without a key", false, m{}, jsonDoc(`"metadata.cmdline":"allow"`), m{}, `metadata.cmdline="allow"` + onlyImage},
@@ -319,8 +332,8 @@ func TestCosignKeyPath(t *testing.T) {
 func TestMetadataPolicyUnreadableKey(t *testing.T) {
 	setCosignKey(t, true)
 	cosignKeyPath = filepath.Join(cosignKeyPath, "below-a-file")
-	if p := metadataPolicyOf(map[string]string{}); p.image || p.cmdline {
-		t.Errorf("policy = %+v, want image and cmdline refused", p)
+	if p := metadataPolicyOf(map[string]string{}); p.image || p.cmdline || p.insecure {
+		t.Errorf("policy = %+v, want image, cmdline and insecure refused", p)
 	}
 }
 

@@ -41,9 +41,11 @@ package main
 //   - `image` and an empty `plan`, when the image holds a Cosign key:
 //     need `cloudboot.metadata.image=allow`;
 //   - `cmdline`, when the image holds a Cosign key: needs
-//     `cloudboot.metadata.cmdline=allow`.
+//     `cloudboot.metadata.cmdline=allow`;
+//   - `insecure`, when the image holds a Cosign key: needs
+//     `cloudboot.metadata.insecure=allow`.
 //
-// The document can set none of these three `metadata.*` keys itself.
+// The document can set none of these four `metadata.*` keys itself.
 //
 // Auth: not handled here yet. For private metadata endpoints,
 // pass a bearer token via `cloudboot.metadata.token=<...>` (sent
@@ -125,22 +127,24 @@ var cosignKeyPath = "/etc/cosign.pub"
 
 // metadataPolicy says which guarded keys a metadata document may set.
 type metadataPolicy struct {
-	cosign  bool // cosign
-	image   bool // image, and an empty plan
-	cmdline bool // cmdline
+	cosign   bool // cosign
+	image    bool // image, and an empty plan
+	cmdline  bool // cmdline
+	insecure bool // insecure
 }
 
 // metadataPolicyOf reads the policy from the image's command line. It must
 // run before any key of the document is applied to cmd. Without a Cosign key
-// nothing init boots is verified, so image and cmdline stay open; a key that
-// cannot be read counts as present.
+// nothing init boots is verified, so image, cmdline and insecure stay open; a
+// key that cannot be read counts as present.
 func metadataPolicyOf(cmd map[string]string) metadataPolicy {
 	_, err := os.Stat(cosignKeyPath)
 	noKey := os.IsNotExist(err)
 	return metadataPolicy{
-		cosign:  cmd["cloudboot.metadata.cosign"] == "allow",
-		image:   noKey || cmd["cloudboot.metadata.image"] == "allow",
-		cmdline: noKey || cmd["cloudboot.metadata.cmdline"] == "allow",
+		cosign:   cmd["cloudboot.metadata.cosign"] == "allow",
+		image:    noKey || cmd["cloudboot.metadata.image"] == "allow",
+		cmdline:  noKey || cmd["cloudboot.metadata.cmdline"] == "allow",
+		insecure: noKey || cmd["cloudboot.metadata.insecure"] == "allow",
 	}
 }
 
@@ -148,7 +152,7 @@ func metadataPolicyOf(cmd map[string]string) metadataPolicy {
 func (p metadataPolicy) refusal(key, v string) string {
 	const unless = "the image holds a Cosign key and its command line does not set "
 	switch key {
-	case "cloudboot.metadata.cosign", "cloudboot.metadata.image", "cloudboot.metadata.cmdline":
+	case "cloudboot.metadata.cosign", "cloudboot.metadata.image", "cloudboot.metadata.cmdline", "cloudboot.metadata.insecure":
 		return "only the image's command line can set it"
 	case "cloudboot.cosign":
 		if !p.cosign {
@@ -166,6 +170,10 @@ func (p metadataPolicy) refusal(key, v string) string {
 	case "cloudboot.cmdline":
 		if !p.cmdline {
 			return unless + "cloudboot.metadata.cmdline=allow"
+		}
+	case "cloudboot.insecure":
+		if !p.insecure {
+			return unless + "cloudboot.metadata.insecure=allow"
 		}
 	}
 	return ""

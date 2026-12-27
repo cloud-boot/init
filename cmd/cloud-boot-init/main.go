@@ -44,6 +44,10 @@
 //		                              whether the metadata document may set
 //		                              cloudboot.cmdline. Same default and same
 //		                              rule as above.
+//		cloudboot.metadata.insecure=allow|ignore  when /etc/cosign.pub is present,
+//		                              whether the metadata document may set
+//		                              cloudboot.insecure. Same default and same
+//		                              rule as above.
 //
 //		OpenStack Keystone application-credential auth (optional):
 //		cloudboot.openstack.auth-url=<https://keystone:5000/v3>
@@ -61,7 +65,7 @@
 //		                              (default "" = kernel's compiled-in US-QWERTY;
 //		                              supported: "fr" PC AZERTY, "fr-mac" Apple AZERTY).
 //		cloudboot.cmdline=<text>      override the cmdline passed to the downloaded kernel
-//		cloudboot.insecure=1          allow plain HTTP for the plan reference
+//		cloudboot.insecure=1          use plain HTTP for the plan and the target's artifacts
 //		cloudboot.lldp=0              disable LLDP listen + transmit
 //		cloudboot.lldp.wait=<dur>     how long to wait for an LLDP neighbor (default 10s)
 //		cloudboot.lldp.tx=0           disable LLDP transmit only
