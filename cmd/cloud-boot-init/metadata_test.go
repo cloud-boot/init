@@ -157,6 +157,7 @@ func TestApplyMetadataOverrides_Cosign(t *testing.T) {
 		{"the document cannot allow itself", "", "enforce", `"metadata.cosign":"allow","cosign":"off"`, "enforce", []string{ignored, knob + `"allow" ignored`}, []string{weaker}},
 		{"nor change what the image allows", "allow", "enforce", `"metadata.cosign":"ignore"`, "enforce", []string{knob + `"ignore" ignored`}, []string{weaker, ignored}},
 		{"no cosign key", "", "enforce", `"menu":"0"`, "enforce", nil, []string{weaker, ignored, knob}},
+		{"off for another key", "", "enforce", `"menu":"off"`, "enforce", nil, []string{weaker, ignored, knob}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureLog(t)

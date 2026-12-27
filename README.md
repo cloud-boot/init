@@ -540,10 +540,16 @@ The document cannot set `metadata.cosign` itself. This setting covers the
 `cosign` key only: the document can still choose the plan, the target and the
 kernel command line.
 
-**Before upgrading:** earlier versions always applied the `cosign` key. If your
-metadata sets `cosign` to `warn` or `off`, add `cloudboot.metadata.cosign=allow`
-to the image. Without it, an image that holds a key goes back to the policy of
-its command line, `enforce` by default, and refuses an unsigned plan.
+**Before upgrading:** earlier versions always applied the `cosign` key. After the
+upgrade, an image that holds a key uses the policy of its own command line,
+`enforce` by default. If your metadata sets `cosign`, check both cases:
+
+- Metadata says `warn` or `off`, the command line says `enforce` or nothing: init
+  now refuses an unsigned plan. To keep the old behaviour, add
+  `cloudboot.metadata.cosign=allow` to the image.
+- Metadata says `enforce`, the command line says `warn` or `off`: init now
+  **boots an unsigned plan**. Remove `cloudboot.cosign` from the command line, or
+  set it to `enforce`.
 
 ## Limitations / TODO
 
