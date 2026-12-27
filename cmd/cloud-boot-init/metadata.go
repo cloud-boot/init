@@ -35,6 +35,10 @@ package main
 // picks it up next boot without rebuilding the boot.iso. That's
 // the whole point of metadata.
 //
+// One exception: `cosign` is ignored, with a warning in the log,
+// unless the image's command line holds `cloudboot.metadata.cosign=allow`.
+// The document cannot set `metadata.cosign` itself.
+//
 // Auth: not handled here yet. For private metadata endpoints,
 // pass a bearer token via `cloudboot.metadata.token=<...>` (sent
 // as `Authorization: Bearer <token>`). A future iteration may
@@ -99,8 +103,19 @@ func applyMetadataOverrides(url string, cmd map[string]string) error {
 		log.Printf("metadata: no `cloudboot` block in payload — nothing to override")
 		return nil
 	}
+	allowCosign := cmd["cloudboot.metadata.cosign"] == "allow"
 	for k, v := range doc.Cloudboot {
 		full := "cloudboot." + k
+		switch {
+		case full == "cloudboot.metadata.cosign":
+			log.Printf("metadata: WARNING: metadata.cosign=%q ignored: only the image's command line can set it", v)
+			continue
+		case full == "cloudboot.cosign" && !allowCosign:
+			log.Printf("metadata: WARNING: cosign=%q ignored: the image's command line does not set cloudboot.metadata.cosign=allow", v)
+			continue
+		case full == "cloudboot.cosign" && (v == "off" || v == "warn"):
+			log.Printf("metadata: WARNING: cosign=%q weakens signature verification (allowed by cloudboot.metadata.cosign=allow)", v)
+		}
 		old := cmd[full]
 		cmd[full] = v
 		if old == "" {

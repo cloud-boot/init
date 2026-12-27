@@ -127,6 +127,77 @@ func TestApplyMetadataOverrides_JSONRedactsSecretValues(t *testing.T) {
 	}
 }
 
+// TestApplyMetadataOverrides_Cosign pins who decides whether a metadata
+// document may set cloudboot.cosign: the image's command line, through
+// cloudboot.metadata.cosign, and never the document itself. The other
+// keys of the document apply in every case.
+func TestApplyMetadataOverrides_Cosign(t *testing.T) {
+	const (
+		ignored = " ignored: the image's command line does not set cloudboot.metadata.cosign=allow"
+		weaker  = "weakens signature verification"
+		knob    = "metadata: WARNING: metadata.cosign="
+	)
+	for _, tc := range []struct {
+		name string
+		knob string // cloudboot.metadata.cosign on the command line
+		mode string // cloudboot.cosign on the command line
+		doc  string // keys of the document, besides target
+		want string // cloudboot.cosign afterwards
+		logs []string
+		not  []string
+	}{
+		{"off, by default", "", "", `"cosign":"off"`, "", []string{`WARNING: cosign="off"` + ignored}, []string{weaker, knob}},
+		{"warn, by default", "", "enforce", `"cosign":"warn"`, "enforce", []string{`WARNING: cosign="warn"` + ignored}, []string{weaker, knob}},
+		{"enforce, by default", "", "warn", `"cosign":"enforce"`, "warn", []string{`WARNING: cosign="enforce"` + ignored}, []string{weaker, knob}},
+		{"off, ignore", "ignore", "enforce", `"cosign":"off"`, "enforce", []string{ignored}, []string{weaker, knob}},
+		{"off, unknown value", "Allow", "enforce", `"cosign":"off"`, "enforce", []string{ignored}, []string{weaker, knob}},
+		{"off, allow", "allow", "enforce", `"cosign":"off"`, "off", []string{weaker}, []string{ignored, knob}},
+		{"warn, allow", "allow", "", `"cosign":"warn"`, "warn", []string{weaker}, []string{ignored, knob}},
+		{"enforce, allow", "allow", "off", `"cosign":"enforce"`, "enforce", nil, []string{weaker, ignored, knob}},
+		{"the document cannot allow itself", "", "enforce", `"metadata.cosign":"allow","cosign":"off"`, "enforce", []string{ignored, knob + `"allow" ignored`}, []string{weaker}},
+		{"nor change what the image allows", "allow", "enforce", `"metadata.cosign":"ignore"`, "enforce", []string{knob + `"ignore" ignored`}, []string{weaker, ignored}},
+		{"no cosign key", "", "enforce", `"menu":"0"`, "enforce", nil, []string{weaker, ignored, knob}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"cloudboot":{"target":"primary",%s}}`, tc.doc)
+			}))
+			defer srv.Close()
+
+			cmd := map[string]string{}
+			if tc.knob != "" {
+				cmd["cloudboot.metadata.cosign"] = tc.knob
+			}
+			if tc.mode != "" {
+				cmd["cloudboot.cosign"] = tc.mode
+			}
+			if err := applyMetadataOverrides(srv.URL, cmd); err != nil {
+				t.Fatal(err)
+			}
+			if got := cmd["cloudboot.cosign"]; got != tc.want {
+				t.Errorf("cloudboot.cosign = %q, want %q", got, tc.want)
+			}
+			if got := cmd["cloudboot.metadata.cosign"]; got != tc.knob {
+				t.Errorf("cloudboot.metadata.cosign = %q, want %q", got, tc.knob)
+			}
+			if got := cmd["cloudboot.target"]; got != "primary" {
+				t.Errorf("cloudboot.target = %q, want primary", got)
+			}
+			for _, s := range tc.logs {
+				if !strings.Contains(logs.String(), s) {
+					t.Errorf("log misses %q: %s", s, logs.String())
+				}
+			}
+			for _, s := range tc.not {
+				if strings.Contains(logs.String(), s) {
+					t.Errorf("log holds %q: %s", s, logs.String())
+				}
+			}
+		})
+	}
+}
+
 // TestApplyMetadataOverrides_BadJSON returns a parse error rather
 // than crashing or silently swallowing bytes.
 func TestApplyMetadataOverrides_BadJSON(t *testing.T) {
