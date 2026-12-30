@@ -610,7 +610,12 @@ not matter. Over plain HTTP, the credentials are sent only if `cloudboot.insecur
 is `1`, or if the entry or the command line's reference starts with `http://` or
 names `localhost` or `127.0.0.1`. Allowing a registry also allows the token server
 it asks clients to log in to and, for a `_service._proto` name, the servers its SRV
-records list.
+records list. DNS chooses those servers, and a plan can set the resolvers with
+`dns = […]`: to prevent that, set `cloudboot.dns` on the command line or name the
+servers themselves.
+
+This is about registries only: init also sends the token to
+`cloudboot.metadata.url`, on every image.
 
 Init pulls from any other registry without credentials, and logs a warning that
 names the registry and this setting.

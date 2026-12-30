@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	digest "github.com/opencontainers/go-digest"
@@ -150,15 +151,44 @@ type Client struct {
 	// AllowCredentials, when non-nil, says whether Username, Password and
 	// BearerToken may be used for ref. When it says no, ref is requested
 	// anonymously. It is called for every request made while one of the three
-	// is set. nil allows every registry.
+	// is set, from several goroutines at once if the client is used that way.
+	// nil allows every registry.
 	//
 	// It decides on the registry the reference names. For a _service._proto
 	// name that includes the servers its SRV records list, and for any
 	// registry the token server it asks clients to log in to.
 	AllowCredentials func(ref *Ref) bool
 
-	tokens     map[string]string // host -> bearer token (cached)
-	anonTokens map[string]string // the same, for tokens got without credentials
+	tokens     *tokenCache
+	anonTokens *tokenCache // for tokens got without credentials
+}
+
+// tokenCache holds the negotiated bearer token of each host. Layers are pulled
+// in parallel, so it is locked.
+type tokenCache struct {
+	mu     sync.Mutex
+	byHost map[string]string
+}
+
+func newTokenCache() *tokenCache {
+	return &tokenCache{byHost: map[string]string{}}
+}
+
+// get works on a nil cache, that of a Client not made by NewClient.
+func (t *tokenCache) get(host string) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tok, ok := t.byHost[host]
+	return tok, ok
+}
+
+func (t *tokenCache) set(host, tok string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.byHost[host] = tok
 }
 
 // clientFor returns the client to use for ref: c, or a copy without the
@@ -168,9 +198,6 @@ type Client struct {
 func (c *Client) clientFor(ref *Ref) *Client {
 	if c.AllowCredentials == nil || c.Username == "" && c.Password == "" && c.BearerToken == "" || c.AllowCredentials(ref) {
 		return c
-	}
-	if c.anonTokens == nil {
-		c.anonTokens = map[string]string{}
 	}
 	anon := *c
 	anon.Username, anon.Password, anon.BearerToken = "", "", ""
@@ -209,10 +236,11 @@ func NewClient() *Client {
 		}
 	}
 	return &Client{
-		HTTP:     httpClient,
-		Username: os.Getenv("REGISTRY_USERNAME"),
-		Password: os.Getenv("REGISTRY_PASSWORD"),
-		tokens:   map[string]string{},
+		HTTP:       httpClient,
+		Username:   os.Getenv("REGISTRY_USERNAME"),
+		Password:   os.Getenv("REGISTRY_PASSWORD"),
+		tokens:     newTokenCache(),
+		anonTokens: newTokenCache(),
 	}
 }
 
@@ -607,7 +635,7 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.tokens[ref.Host] = tok
+	c.tokens.set(ref.Host, tok)
 	r2 := req.Clone(req.Context())
 	if req.GetBody != nil {
 		body, err := req.GetBody()
@@ -654,7 +682,7 @@ func (c *Client) applyAuth(ref *Ref, req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+c.BearerToken)
 		return
 	}
-	if t, ok := c.tokens[ref.Host]; ok {
+	if t, ok := c.tokens.get(ref.Host); ok {
 		req.Header.Set("Authorization", "Bearer "+t)
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/cloud-boot/init/pkg/oci"
 )
@@ -16,18 +17,18 @@ const credentialHostsKey = "rd.cloudboot.hosts"
 // credentialHosts is the set of registries that may receive the registry
 // credentials. The nil value allows every registry.
 type credentialHosts struct {
-	any  bool // rd.cloudboot.hosts holds "*"
+	any  bool // no Cosign key, or rd.cloudboot.hosts holds "*"
 	refs []*oci.Ref
 }
 
 // credentialHostsOf reads the set from the image's command line: the
 // registries of cloudboot.plan and cloudboot.image, plus those listed in
 // rd.cloudboot.hosts. It must run before a metadata document is applied to cmd.
-// It returns nil, no restriction, when the image holds no Cosign key; a key
-// that cannot be read counts as present, as in metadataPolicyOf.
+// Every registry is in the set when the image holds no Cosign key; a key that
+// cannot be read counts as present, as in metadataPolicyOf.
 func credentialHostsOf(cmd map[string]string) *credentialHosts {
 	if _, err := os.Stat(cosignKeyPath); os.IsNotExist(err) {
-		return nil
+		return &credentialHosts{any: true}
 	}
 	h := &credentialHosts{}
 	// A reference that does not parse allows nothing; pulling it reports why.
@@ -37,6 +38,7 @@ func credentialHostsOf(cmd map[string]string) *credentialHosts {
 		}
 	}
 	for _, host := range strings.Split(cmd[credentialHostsKey], ",") {
+		host = strings.TrimSpace(host)
 		if host == "*" {
 			h.any = true
 			continue
@@ -97,15 +99,15 @@ func newClient(cmd map[string]string, hosts *credentialHosts) *oci.Client {
 		c.BearerToken = tok
 	}
 	insecure := cmd["cloudboot.insecure"] == "1"
-	warned := map[string]bool{}
+	var warned sync.Map // layers are pulled in parallel
 	c.AllowCredentials = func(ref *oci.Ref) bool {
 		if hosts.allows(ref, insecure) {
 			return true
 		}
 		// ref.Host can be "user:password@host", from a badly written reference.
 		host := ref.Host[strings.LastIndex(ref.Host, "@")+1:]
-		if base := ref.Scheme + "://" + host; !warned[base] {
-			warned[base] = true
+		base := ref.Scheme + "://" + host
+		if _, done := warned.LoadOrStore(base, true); !done {
 			log.Printf("registry: WARNING: credentials not sent to %s: the image holds a Cosign key and its command line does not name this registry in cloudboot.plan, cloudboot.image or %s", base, credentialHostsKey)
 		}
 		return false

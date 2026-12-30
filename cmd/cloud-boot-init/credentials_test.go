@@ -46,6 +46,7 @@ func TestClientAfterMetadata_Hosts(t *testing.T) {
 		{"list adds to plan", false, m{"cloudboot.plan": plan, credentialHostsKey: "a.example.com"}, "reg.example.com/a:b", true},
 		{"list, absent", false, m{credentialHostsKey: "a.example.com"}, "b.example.com/a:b", false},
 		{"every registry", false, m{credentialHostsKey: "*"}, "http://b.example.com/a:b", true},
+		{"list with spaces", false, m{credentialHostsKey: "a.example.com, b.example.com"}, "b.example.com/a:b", true},
 		{"after a bad entry", false, m{credentialHostsKey: "/,a.example.com"}, "a.example.com/a:b", true},
 
 		{"http, plan is https", false, m{"cloudboot.plan": plan}, "http://reg.example.com/a:b", false},
@@ -127,7 +128,7 @@ func TestClientAfterMetadata_FetchError(t *testing.T) {
 func TestCredentialHostsOf_UnreadableKey(t *testing.T) {
 	setCosignKey(t, true)
 	cosignKeyPath = filepath.Join(cosignKeyPath, "below-a-file")
-	if credentialHostsOf(map[string]string{}) == nil {
+	if credentialHostsOf(map[string]string{}).any {
 		t.Error("no restriction, want one")
 	}
 }

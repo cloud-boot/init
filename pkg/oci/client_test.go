@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	digest "github.com/opencontainers/go-digest"
@@ -267,19 +269,19 @@ func newFixture(t *testing.T, want401 bool) *fixture {
 	f.indexRaw, _ = json.Marshal(idx)
 	f.indexDig = digest.FromBytes(f.indexRaw)
 
-	authIssued := false
+	var authIssued atomic.Bool // requests may come in parallel
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Bearer-required path.
-		if want401 && !authIssued && r.URL.Path != "/token" {
+		if want401 && !authIssued.Load() && r.URL.Path != "/token" {
 			w.Header().Set("Www-Authenticate", `Bearer realm="`+f.server.URL+`/token",service="reg",scope="repository:r:pull"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		switch {
 		case r.URL.Path == "/token":
-			authIssued = true
+			authIssued.Store(true)
 			w.WriteHeader(200)
 			fmt.Fprint(w, `{"token":"tok"}`)
 			return
@@ -890,6 +892,39 @@ func TestDo_AllowCredentials_TokenServer(t *testing.T) {
 	// One request per kind of token: the later steps use the cached ones.
 	if got, want := strings.Join(tokenRequests, ","), "alice,"; got != want {
 		t.Errorf("token requests by %q, want %q", got, want)
+	}
+}
+
+// TestDo_ParallelTokens negotiates tokens from several goroutines at once, as
+// the pull of an artifact's layers does. It is the race detector that fails it.
+func TestDo_ParallelTokens(t *testing.T) {
+	for _, allow := range []bool{true, false} {
+		// A new server each time: it stops asking for a token once it gave one.
+		ref := newRefForServer(t, newFixture(t, true).server, "r", "tag")
+		c := NewClient()
+		c.Username, c.Password = "alice", "s3kret"
+		c.AllowCredentials = func(*Ref) bool { return allow }
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, _, err := c.PullManifest(ref); err != nil {
+					t.Errorf("allow %v: %v", allow, err)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+}
+
+// TestApplyAuth_ZeroClient checks that a Client not made by NewClient can send
+// a request.
+func TestApplyAuth_ZeroClient(t *testing.T) {
+	req, _ := http.NewRequest("GET", "http://x/", nil)
+	(&Client{Username: "alice"}).applyAuth(&Ref{Host: "x"}, req)
+	if user, _, _ := req.BasicAuth(); user != "alice" {
+		t.Errorf("user = %q, want alice", user)
 	}
 }
 
