@@ -298,6 +298,38 @@ func TestClient_RedirectToHTTP_AllowCredentials(t *testing.T) {
 	}
 }
 
+// TestClient_RedirectToHTTP_AnonymousToken: a client without credentials keeps
+// the token the registry handed it, even if AllowCredentials refuses the http
+// server, so the redirect that would repeat it is refused.
+func TestClient_RedirectToHTTP_AnonymousToken(t *testing.T) {
+	received := 0
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
+	defer plain.Close()
+	redirected := false
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token":
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		case r.Header.Get("Authorization") == "":
+			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+r.Host+`/token"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			redirected = true
+			http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient()
+	c.HTTP.Transport = srv.Client().Transport
+	c.Username, c.Password, c.BearerToken = "", "", ""
+	c.AllowCredentials = func(*Ref) bool { return false }
+	_, _, err := c.PullManifest(newRefForServer(t, srv, "r", "tag"))
+	wantErr(t, err, "the credentials are not sent there")
+	if !redirected || received != 0 {
+		t.Errorf("redirected with the token = %v, requests over http = %d, want true and 0", redirected, received)
+	}
+}
+
 func TestPullDescriptor_Empty(t *testing.T) {
 	ref, _ := serveBytes(t, nil)
 	desc := ocispec.Descriptor{Digest: testDigest}
