@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	digest "github.com/opencontainers/go-digest"
@@ -147,8 +148,118 @@ type Client struct {
 	// existing per-host fetchBearer / Basic auth paths.
 	BearerToken string
 
-	tokens map[string]string // host -> bearer token (cached)
+	// AllowCredentials, when non-nil, says whether Username, Password and
+	// BearerToken may be used for ref. When it says no, ref is requested
+	// anonymously. It is called for every request made while one of the three
+	// is set, from several goroutines at once if the client is used that way.
+	// nil allows every registry.
+	//
+	// It decides on the registry the reference names. For a _service._proto
+	// name that includes the servers its SRV records list, and for any
+	// registry the token server it asks clients to log in to. After a redirect
+	// to another scheme, host or port it is asked again, with a Ref that has
+	// only the Scheme and Host redirected to. Accepting that one helps only for
+	// the same host name or a subdomain of it: net/http never sends the
+	// credentials on to another name.
+	AllowCredentials func(ref *Ref) bool
+
+	tokens     *tokenCache
+	anonTokens *tokenCache // for tokens got without credentials
 }
+
+// tokenCache holds the negotiated bearer token of each host. Layers are pulled
+// in parallel, so it is locked.
+type tokenCache struct {
+	mu     sync.Mutex
+	byHost map[string]string
+}
+
+func newTokenCache() *tokenCache {
+	return &tokenCache{byHost: map[string]string{}}
+}
+
+// get works on a nil cache, that of a Client not made by NewClient.
+func (t *tokenCache) get(host string) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tok, ok := t.byHost[host]
+	return tok, ok
+}
+
+func (t *tokenCache) set(host, tok string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.byHost[host] = tok
+}
+
+// clientFor returns the client to use for ref: c, or a copy without the
+// credentials if AllowCredentials refuses them. The copy has its own token
+// cache: c.tokens is keyed by host alone, and a token got with the credentials
+// over https must not be sent to the same host over http.
+func (c *Client) clientFor(ref *Ref) *Client {
+	if c.AllowCredentials == nil || c.Username == "" && c.Password == "" && c.BearerToken == "" || c.AllowCredentials(ref) {
+		return c
+	}
+	anon := *c
+	anon.Username, anon.Password, anon.BearerToken = "", "", ""
+	anon.tokens = c.anonTokens
+	return &anon
+}
+
+// credentialsFollow says whether a request first sent to from may take its
+// credentials to the URL to, where it was redirected. A client without
+// credentials has none to keep back.
+func (c *Client) credentialsFollow(from, to *url.URL) bool {
+	return c.AllowCredentials == nil || c.Username == "" && c.Password == "" && c.BearerToken == "" ||
+		origin(from) == origin(to) || c.AllowCredentials(&Ref{Scheme: to.Scheme, Host: to.Host})
+}
+
+// origin returns the scheme, host and port of u in one form.
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
+
+// roundTrip sends req and follows its redirects, without the credentials where
+// credentialsFollow refuses them: net/http alone keeps them for the same host
+// name and its subdomains, whatever the scheme and port. It never adds them: to
+// any other host name they do not go, even if credentialsFollow accepts it.
+//
+// The Request of the response is always set, which net/http leaves to the
+// Transport: doOnce reads there which server answered.
+func (c *Client) roundTrip(req *http.Request) (*http.Response, error) {
+	hc := *c.HTTP
+	last := req
+	hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		last = r
+		// Without the header, as after a redirect to a download host, there is
+		// nothing to ask AllowCredentials, which may log its refusal.
+		if r.Header.Get("Authorization") != "" && !c.credentialsFollow(via[0].URL, r.URL) {
+			r.Header.Del("Authorization")
+		}
+		if c.HTTP.CheckRedirect != nil {
+			return c.HTTP.CheckRedirect(r, via)
+		}
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		return nil
+	}
+	resp, err := hc.Do(req)
+	if resp != nil && resp.Request == nil {
+		resp.Request = last
+	}
+	return resp, err
+}
+
+// maxRedirects is the limit net/http applies when CheckRedirect is not set.
+const maxRedirects = 10
 
 // NewClient builds a client with sensible defaults. Auth is read from env
 // REGISTRY_USERNAME / REGISTRY_PASSWORD if not set explicitly.
@@ -181,10 +292,11 @@ func NewClient() *Client {
 		}
 	}
 	return &Client{
-		HTTP:     httpClient,
-		Username: os.Getenv("REGISTRY_USERNAME"),
-		Password: os.Getenv("REGISTRY_PASSWORD"),
-		tokens:   map[string]string{},
+		HTTP:       httpClient,
+		Username:   os.Getenv("REGISTRY_USERNAME"),
+		Password:   os.Getenv("REGISTRY_PASSWORD"),
+		tokens:     newTokenCache(),
+		anonTokens: newTokenCache(),
 	}
 }
 
@@ -432,6 +544,11 @@ func (c *Client) PushBlob(ref *Ref, data []byte) (digest.Digest, error) {
 	if !put.IsAbs() {
 		put = &url.URL{Scheme: ref.Scheme, Host: ref.Host, Path: put.Path, RawQuery: put.RawQuery}
 	}
+	// The PUT goes to ref.Host whatever the host in Location. A registry behind
+	// a TLS proxy may write http there: the credentials must not go in clear.
+	if ref.Scheme == "https" {
+		put.Scheme = "https"
+	}
 	q := put.Query()
 	q.Set("digest", d.String())
 	put.RawQuery = q.Encode()
@@ -536,6 +653,7 @@ func (c *Client) do(ref *Ref, req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", ref.Host, err)
 	}
+	c = c.clientFor(ref)
 	var last error
 	for i, ep := range eps {
 		if err := rewriteHost(req, ep.Host); err != nil {
@@ -562,7 +680,7 @@ func (c *Client) do(ref *Ref, req *http.Request) (*http.Response, error) {
 // handling a single 401 challenge by negotiating a Bearer token.
 func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	c.applyAuth(ref, req)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.roundTrip(req)
 	if err != nil {
 		return nil, err
 	}
@@ -571,6 +689,11 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	}
 	chal := resp.Header.Get("Www-Authenticate")
 	resp.Body.Close()
+	// The server that answered chose the token server in chal, which gets the
+	// username and password.
+	if u := resp.Request.URL; !c.credentialsFollow(req.URL, u) {
+		return nil, fmt.Errorf("redirected to %s://%s, which asks for a login: the credentials are not sent there", u.Scheme, u.Host)
+	}
 	if chal == "" {
 		return nil, errors.New("401 with no Www-Authenticate")
 	}
@@ -578,7 +701,7 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.tokens[ref.Host] = tok
+	c.tokens.set(ref.Host, tok)
 	r2 := req.Clone(req.Context())
 	if req.GetBody != nil {
 		body, err := req.GetBody()
@@ -588,7 +711,7 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 		r2.Body = body
 	}
 	c.applyAuth(ref, r2)
-	return c.HTTP.Do(r2)
+	return c.roundTrip(r2)
 }
 
 // rewriteHost swaps req.URL.Host (and req.Host) to the given endpoint and
@@ -625,7 +748,7 @@ func (c *Client) applyAuth(ref *Ref, req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+c.BearerToken)
 		return
 	}
-	if t, ok := c.tokens[ref.Host]; ok {
+	if t, ok := c.tokens.get(ref.Host); ok {
 		req.Header.Set("Authorization", "Bearer "+t)
 		return
 	}
@@ -677,7 +800,7 @@ func (c *Client) fetchBearer(chal, scheme string) (string, error) {
 		}
 		req.SetBasicAuth(c.Username, c.Password)
 	}
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.roundTrip(req)
 	if err != nil {
 		return "", err
 	}
