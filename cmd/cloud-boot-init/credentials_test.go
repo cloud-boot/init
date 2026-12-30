@@ -61,6 +61,11 @@ func TestClientAfterMetadata_Hosts(t *testing.T) {
 			setCosignKey(t, !tc.noKey)
 			logs := captureLog(t)
 			c := clientAfterMetadata(tc.cmd)
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("AllowCredentials(%s) panics: %v", tc.ref, r)
+				}
+			}()
 			if got := c.AllowCredentials(mustRef(t, tc.ref)); got != tc.want {
 				t.Errorf("AllowCredentials(%s) = %v, want %v", tc.ref, got, tc.want)
 			}
@@ -128,7 +133,7 @@ func TestClientAfterMetadata_FetchError(t *testing.T) {
 func TestCredentialHostsOf_UnreadableKey(t *testing.T) {
 	setCosignKey(t, true)
 	cosignKeyPath = filepath.Join(cosignKeyPath, "below-a-file")
-	if credentialHostsOf(map[string]string{}).any {
+	if h := credentialHostsOf(map[string]string{}); h == nil || h.any {
 		t.Error("no restriction, want one")
 	}
 }

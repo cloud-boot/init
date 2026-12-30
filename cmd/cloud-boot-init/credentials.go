@@ -17,18 +17,18 @@ const credentialHostsKey = "rd.cloudboot.hosts"
 // credentialHosts is the set of registries that may receive the registry
 // credentials. The nil value allows every registry.
 type credentialHosts struct {
-	any  bool // no Cosign key, or rd.cloudboot.hosts holds "*"
+	any  bool // rd.cloudboot.hosts holds "*"
 	refs []*oci.Ref
 }
 
 // credentialHostsOf reads the set from the image's command line: the
 // registries of cloudboot.plan and cloudboot.image, plus those listed in
 // rd.cloudboot.hosts. It must run before a metadata document is applied to cmd.
-// Every registry is in the set when the image holds no Cosign key; a key that
-// cannot be read counts as present, as in metadataPolicyOf.
+// It returns nil, no restriction, when the image holds no Cosign key; a key
+// that cannot be read counts as present, as in metadataPolicyOf.
 func credentialHostsOf(cmd map[string]string) *credentialHosts {
 	if _, err := os.Stat(cosignKeyPath); os.IsNotExist(err) {
-		return &credentialHosts{any: true}
+		return nil
 	}
 	h := &credentialHosts{}
 	// A reference that does not parse allows nothing; pulling it reports why.
