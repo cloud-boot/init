@@ -921,6 +921,11 @@ func TestDo_ParallelTokens(t *testing.T) {
 // TestApplyAuth_ZeroClient checks that a Client not made by NewClient can send
 // a request.
 func TestApplyAuth_ZeroClient(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("a Client without a token cache panics: %v", r)
+		}
+	}()
 	req, _ := http.NewRequest("GET", "http://x/", nil)
 	(&Client{Username: "alice"}).applyAuth(&Ref{Host: "x"}, req)
 	if user, _, _ := req.BasicAuth(); user != "alice" {
