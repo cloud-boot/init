@@ -617,11 +617,12 @@ servers themselves.
 
 A redirect to another scheme, host or port is followed without the credentials,
 unless that server is allowed too. If it asks for a login, the pull fails, and the
-error names the server. Add it to `rd.cloudboot.hosts` only if it has the
-registry's host name or a subdomain of it. With any other name the pull still
-fails, because the redirected request never carries the credentials there, yet the
-token server it asks clients to log in to receives the username and password.
-Name that server in the reference instead of the registry that redirects.
+error names the server. Add it to `rd.cloudboot.hosts` if it has the registry's
+host name or a subdomain of it. With any other name, the redirected request never
+carries the credentials, so the pull still fails if the registry redirects every
+request; yet the token server it asks clients to log in to receives the username
+and password. Name that server in the reference instead of the registry that
+redirects.
 
 This is about registries only: init also sends the token to
 `cloudboot.metadata.url`, on every image.
