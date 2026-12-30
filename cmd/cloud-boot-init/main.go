@@ -82,6 +82,11 @@
 //		ip=<klibc spec>           static IPv4 instead of DHCP
 //		rd.cloudboot.user=...     registry basic-auth user
 //		rd.cloudboot.pass=...     registry basic-auth pass
+//		rd.cloudboot.hosts=h[,h...]  when /etc/cosign.pub is present, the
+//		                          registries that may receive the credentials
+//		                          besides those of cloudboot.plan and
+//		                          cloudboot.image on the command line; "*"
+//		                          for every registry
 //
 //	  Disk mode (selected when cloudboot.disk= is present):
 //		cloudboot.disk=<device>       device to mount, e.g. /dev/vda2
@@ -212,19 +217,13 @@ func run() error {
 	// AFTER network bringup so DHCP-assigned addresses + DNS are
 	// in place, BEFORE resolveTarget so the override can change
 	// which plan / target is picked. See applyMetadataOverrides.
-	if mdURL := cmd["cloudboot.metadata.url"]; mdURL != "" {
-		if err := applyMetadataOverrides(mdURL, cmd); err != nil {
-			log.Printf("metadata: %v (continuing with cmdline values)", err)
-		}
-	}
+	client := clientAfterMetadata(cmd)
 
 	// LLDP is non-blocking: start the listener now so it runs in parallel
-	// with newClient + loadCosign + the plan/manifest fetch in
-	// resolveTarget. At HCL evaluation time we'll peek at whatever Facts
-	// arrived in the meantime — see pollLLDP / startLLDP for the contract.
+	// with loadCosign + the plan/manifest fetch in resolveTarget. At HCL
+	// evaluation time we'll peek at whatever Facts arrived in the meantime
+	// — see pollLLDP / startLLDP for the contract.
 	lldpCh := startLLDP(netCfg.Iface, cmd)
-
-	client := newClient(cmd)
 
 	verifier, err := loadCosign(cmd)
 	if err != nil {
@@ -392,26 +391,6 @@ func injectBootFacts(target *plan.Target, netCfg *netconf.Config, lldpFacts *lld
 	}
 	log.Printf("boot-facts: %s appended to initrd", docPath)
 	return iPath, nil
-}
-
-func newClient(cmd map[string]string) *oci.Client {
-	c := oci.NewClient()
-	if u, ok := cmd["rd.cloudboot.user"]; ok {
-		c.Username = u
-	}
-	if p, ok := cmd["rd.cloudboot.pass"]; ok {
-		c.Password = p
-	}
-	// cloudboot.metadata.token (cmdline or set by the Keystone AC
-	// exchange earlier in main) doubles as the OCI registry bearer
-	// when the registry is Keystone-protected (Harbor with the
-	// keystone-auth plugin, Glance container artifacts behind a
-	// proxy, …). The token is shared across every host the plan
-	// references — fine, since it represents one VM identity.
-	if tok, ok := cmd["cloudboot.metadata.token"]; ok && tok != "" {
-		c.BearerToken = tok
-	}
-	return c
 }
 
 // loadCosign reads cosignKeyPath (if present, embedded by cloud-boot-build) and

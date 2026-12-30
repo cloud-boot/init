@@ -147,7 +147,35 @@ type Client struct {
 	// existing per-host fetchBearer / Basic auth paths.
 	BearerToken string
 
-	tokens map[string]string // host -> bearer token (cached)
+	// AllowCredentials, when non-nil, says whether Username, Password and
+	// BearerToken may be used for ref. When it says no, ref is requested
+	// anonymously. It is called for every request made while one of the three
+	// is set. nil allows every registry.
+	//
+	// It decides on the registry the reference names. For a _service._proto
+	// name that includes the servers its SRV records list, and for any
+	// registry the token server it asks clients to log in to.
+	AllowCredentials func(ref *Ref) bool
+
+	tokens     map[string]string // host -> bearer token (cached)
+	anonTokens map[string]string // the same, for tokens got without credentials
+}
+
+// clientFor returns the client to use for ref: c, or a copy without the
+// credentials if AllowCredentials refuses them. The copy has its own token
+// cache: c.tokens is keyed by host alone, and a token got with the credentials
+// over https must not be sent to the same host over http.
+func (c *Client) clientFor(ref *Ref) *Client {
+	if c.AllowCredentials == nil || c.Username == "" && c.Password == "" && c.BearerToken == "" || c.AllowCredentials(ref) {
+		return c
+	}
+	if c.anonTokens == nil {
+		c.anonTokens = map[string]string{}
+	}
+	anon := *c
+	anon.Username, anon.Password, anon.BearerToken = "", "", ""
+	anon.tokens = c.anonTokens
+	return &anon
 }
 
 // NewClient builds a client with sensible defaults. Auth is read from env
@@ -536,6 +564,7 @@ func (c *Client) do(ref *Ref, req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", ref.Host, err)
 	}
+	c = c.clientFor(ref)
 	var last error
 	for i, ep := range eps {
 		if err := rewriteHost(req, ep.Host); err != nil {

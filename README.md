@@ -247,6 +247,7 @@ of scope for cloud-boot.
 | `ip=<klibc spec>`           | Static IPv4 instead of DHCP |
 | `rd.cloudboot.user=...`     | Registry basic-auth username |
 | `rd.cloudboot.pass=...`     | Registry basic-auth password |
+| `rd.cloudboot.hosts=<host[:port]>,…` | On an image that holds a Cosign key, the registries that may receive the registry credentials, besides those of `cloudboot.plan` and `cloudboot.image` on the command line. `*` means every registry. See [Which registries receive the credentials](#which-registries-receive-the-credentials). |
 | `cloudboot.disk=<device>`   | **Disk mode**: mount this device, kexec into its `/boot` kernel |
 | `cloudboot.disk.fs=<type>`  | Filesystem type for `cloudboot.disk` (default `ext4`) |
 | `cloudboot.disk.kernel=<path>` | Pin a specific kernel under the mount (default: newest `/boot/vmlinuz-*`) |
@@ -463,7 +464,9 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   itself is not bounded.
 - Credentials do not go in an image reference (`user:password@host/...` is
   refused): use `rd.cloudboot.user` and `rd.cloudboot.pass`. They are not sent
-  to an `http` token server named by a registry reached over HTTPS.
+  to an `http` token server named by a registry reached over HTTPS. On an image
+  that holds a Cosign key, only the registries its command line names receive
+  them: see [below](#which-registries-receive-the-credentials).
 - Trust comes from the CA bundle Go's `crypto/x509` finds at the standard
   paths; ship `/etc/ssl/certs/ca-certificates.crt` in the initramfs if you
   use a private CA.
@@ -585,6 +588,44 @@ own command line, `enforce` by default. Check both cases:
 - Metadata says `enforce`, the command line says `warn` or `off`: init now
   **boots an unsigned plan**. Remove `cloudboot.cosign` from the command line, or
   set it to `enforce`.
+
+### Which registries receive the credentials
+
+The registry credentials are `rd.cloudboot.user` and `rd.cloudboot.pass`, or
+`REGISTRY_USERNAME` and `REGISTRY_PASSWORD` in the environment, and the token in
+`cloudboot.metadata.token`, whether it comes from the command line, Keystone or
+the metadata document.
+
+An image without a Cosign key sends them to every registry it pulls from. An
+image that holds one sends them only to:
+
+- the registries of `cloudboot.plan` and `cloudboot.image`, as written on the
+  image's own command line, not in the metadata document;
+- those listed in `rd.cloudboot.hosts`, for example
+  `rd.cloudboot.hosts=registry.example.com,mirror.example.com:5000`. The document
+  cannot set this key. `*` allows every registry.
+
+The host and port must be the same as in the reference; the case of the host does
+not matter. Over plain HTTP, the credentials are sent only if `cloudboot.insecure`
+is `1`, or if the entry or the command line's reference starts with `http://` or
+names `localhost` or `127.0.0.1`. Allowing a registry also allows the token server
+it asks clients to log in to and, for a `_service._proto` name, the servers its SRV
+records list.
+
+Init pulls from any other registry without credentials, and logs a warning that
+names the registry and this setting.
+
+**Before upgrading**, if the image holds a key and uses credentials: earlier
+versions sent them to every registry. List in `rd.cloudboot.hosts` each registry
+that needs them and that `cloudboot.plan` or `cloudboot.image` on the command line
+does not name, or init fails when that registry refuses the pull. Check in
+particular:
+
+- the registries of the artifacts and `subplan`s that a plan names;
+- a plan embedded in the image: no registry is allowed by default;
+- a plan that only the metadata document names, even if the document also gives
+  the token;
+- references that start with `http://`: list the registry as `http://<host>`.
 
 ## Limitations / TODO
 

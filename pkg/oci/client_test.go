@@ -791,6 +791,108 @@ func TestDo_BasicAuth(t *testing.T) {
 	}
 }
 
+// TestDo_AllowCredentials checks what a registry receives when AllowCredentials
+// accepts or refuses it, for the credentials sent as they are.
+func TestDo_AllowCredentials(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		w.Write([]byte(`{"mediaType":"` + ocispec.MediaTypeImageManifest + `"}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	withSingleEndpoint(t, u.Host)
+	ref := &Ref{Scheme: u.Scheme, Host: u.Host, Repo: "r", Reference: "tag"}
+	for _, tc := range []struct {
+		name               string
+		user, pass, bearer string
+		allow              bool
+		want               string
+	}{
+		{"basic, allowed", "alice", "s3kret", "", true, "Basic YWxpY2U6czNrcmV0"},
+		{"basic, refused", "alice", "s3kret", "", false, ""},
+		{"user alone, refused", "alice", "", "", false, ""},
+		{"password alone, refused", "", "s3kret", "", false, ""},
+		{"bearer, allowed", "", "", "tok", true, "Bearer tok"},
+		{"bearer, refused", "", "", "tok", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got = "no request"
+			c := NewClient()
+			c.Username, c.Password, c.BearerToken = tc.user, tc.pass, tc.bearer
+			var asked *Ref
+			c.AllowCredentials = func(r *Ref) bool { asked = r; return tc.allow }
+			if _, _, err := c.PullManifest(ref); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("Authorization = %q, want %q", got, tc.want)
+			}
+			if asked == nil || asked.Host != ref.Host || asked.Scheme != ref.Scheme {
+				t.Errorf("asked about %v, want %v", asked, ref)
+			}
+			if c.Username != tc.user || c.Password != tc.pass || c.BearerToken != tc.bearer {
+				t.Error("the client lost its credentials")
+			}
+		})
+	}
+}
+
+// TestDo_AllowCredentials_TokenServer checks the token flow: a refused registry
+// gets a token asked for without credentials, and neither that token nor one
+// got with credentials is used in the other's place.
+func TestDo_AllowCredentials_TokenServer(t *testing.T) {
+	var tokenRequests []string
+	var last string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			user, _, _ := r.BasicAuth()
+			tokenRequests = append(tokenRequests, user)
+			w.Write([]byte(`{"token":"for-` + user + `"}`))
+			return
+		}
+		last = r.Header.Get("Authorization")
+		if !strings.HasPrefix(last, "Bearer ") {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="`+srv.URL+`/token",service="s"`)
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		w.Write([]byte(`{"mediaType":"` + ocispec.MediaTypeImageManifest + `"}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	withSingleEndpoint(t, u.Host)
+	ref := &Ref{Scheme: u.Scheme, Host: u.Host, Repo: "r", Reference: "tag"}
+	c := NewClient()
+	c.Username, c.Password = "alice", "s3kret"
+	var allow bool
+	c.AllowCredentials = func(*Ref) bool { return allow }
+	for i, step := range []struct {
+		allow bool
+		want  string
+	}{
+		{true, "Bearer for-alice"},
+		{false, "Bearer for-"},
+		{false, "Bearer for-"},
+		{true, "Bearer for-alice"},
+	} {
+		allow = step.allow
+		if _, _, err := c.PullManifest(ref); err != nil {
+			t.Fatal(err)
+		}
+		if last != step.want {
+			t.Errorf("step %d: Authorization = %q, want %q", i, last, step.want)
+		}
+	}
+	// One request per kind of token: the later steps use the cached ones.
+	if got, want := strings.Join(tokenRequests, ","), "alice,"; got != want {
+		t.Errorf("token requests by %q, want %q", got, want)
+	}
+}
+
 func TestApplyAuth_NoTokenNoCreds(t *testing.T) {
 	c := NewClient()
 	c.Username, c.Password = "", ""
