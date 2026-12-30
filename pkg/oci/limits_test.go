@@ -259,6 +259,45 @@ func TestClient_CredentialsStayEncrypted(t *testing.T) {
 	}
 }
 
+// TestClient_RedirectToHTTP_AllowCredentials: an https registry redirects to
+// http on the same host name. When AllowCredentials refuses the http server,
+// the credentials are dropped and the redirect is followed; when it accepts
+// it, the redirect is refused, since the credentials would go in clear.
+func TestClient_RedirectToHTTP_AllowCredentials(t *testing.T) {
+	for _, allowHTTP := range []bool{false, true} {
+		var received []string
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			received = append(received, "authorization="+r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+			_, _ = w.Write([]byte("{}"))
+		}))
+		defer plain.Close()
+		sent := false
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sent = r.Header.Get("Authorization") != ""
+			http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+		}))
+		defer srv.Close()
+		c := NewClient()
+		c.HTTP.Transport = srv.Client().Transport
+		c.Username, c.Password = "robot", "x"
+		c.AllowCredentials = func(r *Ref) bool { return allowHTTP || r.Scheme == "https" }
+		_, _, err := c.PullManifest(newRefForServer(t, srv, "r", "tag"))
+		if !sent {
+			t.Errorf("allowHTTP %v: the registry received no credentials", allowHTTP)
+		}
+		got := strings.Join(received, " ")
+		if allowHTTP {
+			wantErr(t, err, "the credentials are not sent there")
+			if got != "" {
+				t.Errorf("sent over http: %q", got)
+			}
+		} else if err != nil || got != "authorization=" {
+			t.Errorf("received over http = %q, err = %v, want one request without credentials", got, err)
+		}
+	}
+}
+
 func TestPullDescriptor_Empty(t *testing.T) {
 	ref, _ := serveBytes(t, nil)
 	desc := ocispec.Descriptor{Digest: testDigest}

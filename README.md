@@ -472,7 +472,9 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   clients too), the metadata token, or the OpenStack application credential.
   This includes a registry that redirects its blobs to `http` on the same host
   name or a subdomain of it. To any other host name, a registry's credentials
-  are not repeated and the redirect is followed.
+  are not repeated and the redirect is followed. The same goes for an `http`
+  server that an image holding a Cosign key
+  [withholds them from](#which-registries-receive-the-credentials).
 - A redirect from HTTPS to `http` that repeats no credentials is followed, so
   metadata fetched without a token, or redirected to another host name, can end
   up read over `http`. That document can set any `cloudboot.*` setting: use a
