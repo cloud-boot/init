@@ -3,6 +3,7 @@ package oci
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -892,6 +893,198 @@ func TestDo_AllowCredentials_TokenServer(t *testing.T) {
 	// One request per kind of token: the later steps use the cached ones.
 	if got, want := strings.Join(tokenRequests, ","), "alice,"; got != want {
 		t.Errorf("token requests by %q, want %q", got, want)
+	}
+}
+
+// TestDo_AllowCredentials_Redirect redirects from one port of 127.0.0.1 to
+// another: net/http keeps the Authorization header there, as the host name is
+// the same.
+func TestDo_AllowCredentials_Redirect(t *testing.T) {
+	const basic = "Basic YWxpY2U6czNrcmV0"
+	for _, tc := range []struct {
+		name           string
+		bearer         string
+		login          bool // the server redirected to answers 401
+		samePort       bool // the redirect stays on the registry
+		restrict       bool // AllowCredentials is set
+		allowOther     bool
+		noCredentials  bool
+		want           string // Authorization received after the redirect
+		wantErr        string
+		wantTokenUsers string
+	}{
+		{name: "other port, refused", restrict: true},
+		{name: "other port, bearer refused", bearer: "tok", restrict: true},
+		{name: "other port, allowed", restrict: true, allowOther: true, want: basic},
+		{name: "no restriction", want: basic},
+		{name: "same port", samePort: true, restrict: true, want: basic},
+		{name: "login on the other port, refused", login: true, restrict: true, wantErr: "asks for a login"},
+		{name: "login on the other port, allowed", login: true, restrict: true, allowOther: true, want: "Bearer t", wantTokenUsers: "alice,"},
+		{name: "login on the other port, no credentials", login: true, restrict: true, noCredentials: true, want: "Bearer t", wantTokenUsers: ","},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, tokenUsers := "no request", ""
+			var other *httptest.Server
+			serve := func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/token" {
+					user, _, _ := r.BasicAuth()
+					tokenUsers += user + ","
+					w.Write([]byte(`{"token":"t"}`))
+					return
+				}
+				got = r.Header.Get("Authorization")
+				if tc.login && !strings.HasPrefix(got, "Bearer ") {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="`+other.URL+`/token"`)
+					w.WriteHeader(401)
+					return
+				}
+				w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+				w.Write([]byte(`{"mediaType":"` + ocispec.MediaTypeImageManifest + `"}`))
+			}
+			other = httptest.NewServer(http.HandlerFunc(serve))
+			defer other.Close()
+			registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/moved":
+					serve(w, r)
+				case tc.samePort:
+					http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+				default:
+					http.Redirect(w, r, other.URL+"/moved", http.StatusTemporaryRedirect)
+				}
+			}))
+			defer registry.Close()
+			u, _ := url.Parse(registry.URL)
+			withSingleEndpoint(t, u.Host)
+			c := NewClient()
+			c.Username, c.Password, c.BearerToken = "alice", "s3kret", tc.bearer
+			if tc.noCredentials {
+				c.Username, c.Password = "", ""
+			}
+			if tc.restrict {
+				c.AllowCredentials = func(r *Ref) bool {
+					return r.Scheme == "http" && (r.Host == "registry.example" || tc.allowOther && "http://"+r.Host == other.URL)
+				}
+			}
+			// The endpoint is not the name in the reference, as with SRV.
+			_, _, err := c.PullManifest(&Ref{Scheme: "http", Host: "registry.example", Repo: "r", Reference: "tag"})
+			if tc.wantErr == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("error = %v, want %q", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Errorf("Authorization = %q, want %q", got, tc.want)
+			}
+			if tokenUsers != tc.wantTokenUsers {
+				t.Errorf("token requests by %q, want %q", tokenUsers, tc.wantTokenUsers)
+			}
+		})
+	}
+}
+
+// TestFetchBearer_AllowCredentials_Redirect checks the token server's own
+// redirect.
+func TestFetchBearer_AllowCredentials_Redirect(t *testing.T) {
+	for _, allow := range []bool{true, false} {
+		user := "no request"
+		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, _, _ = r.BasicAuth()
+			w.Write([]byte(`{"token":"t"}`))
+		}))
+		defer other.Close()
+		realm := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
+		defer realm.Close()
+		c := NewClient()
+		c.Username, c.Password = "alice", "s3kret"
+		c.AllowCredentials = func(*Ref) bool { return allow }
+		if _, err := c.fetchBearer(`Bearer realm="`+realm.URL+`"`, "http"); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]string{true: "alice", false: ""}[allow]; user != want {
+			t.Errorf("allow %v: user = %q, want %q", allow, user, want)
+		}
+	}
+}
+
+// TestDo_AllowCredentials_DownloadHost redirects to another host name, where
+// net/http has already dropped the header: AllowCredentials, which logs its
+// refusals, is asked about the registry only.
+func TestDo_AllowCredentials_DownloadHost(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Host, "127.0.0.1:") {
+			http.Redirect(w, r, "http://localhost:"+r.Host[len("127.0.0.1:"):]+r.URL.Path, http.StatusTemporaryRedirect)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("Authorization = %q, want none", got)
+		}
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		w.Write([]byte(`{"mediaType":"` + ocispec.MediaTypeImageManifest + `"}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	withSingleEndpoint(t, u.Host)
+	c := NewClient()
+	c.Username, c.Password = "alice", "s3kret"
+	var asked []string
+	c.AllowCredentials = func(r *Ref) bool { asked = append(asked, r.Host); return true }
+	if _, _, err := c.PullManifest(&Ref{Scheme: "http", Host: "registry.example", Repo: "r", Reference: "tag"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(asked, " "); got != "registry.example" {
+		t.Errorf("AllowCredentials asked about %q, want registry.example only", got)
+	}
+}
+
+func TestRoundTrip_RedirectLimit(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests > 50 {
+			return
+		}
+		http.Redirect(w, r, "/", http.StatusFound)
+	}))
+	defer srv.Close()
+	own := errors.New("the client's own rule")
+	for _, tc := range []struct {
+		rule     func(*http.Request, []*http.Request) error
+		want     string
+		requests int
+	}{
+		{nil, "stopped after 10 redirects", 10},
+		{func(*http.Request, []*http.Request) error { return own }, own.Error(), 1},
+	} {
+		requests = 0
+		c := NewClient()
+		c.HTTP.CheckRedirect = tc.rule
+		req, _ := http.NewRequest("GET", srv.URL, nil)
+		if _, err := c.roundTrip(req); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("error = %v, want %q", err, tc.want)
+		}
+		if requests != tc.requests {
+			t.Errorf("%d requests, want %d", requests, tc.requests)
+		}
+	}
+}
+
+func TestOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://R.example/a":     "https://r.example:443",
+		"https://r.example:443/b": "https://r.example:443",
+		"http://r.example":        "http://r.example:80",
+		"https://r.example:80":    "https://r.example:80",
+		"https://[::1]:5000/":     "https://::1:5000",
+	} {
+		u, err := url.Parse(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := origin(u); got != want {
+			t.Errorf("origin(%s) = %s, want %s", in, got, want)
+		}
 	}
 }
 

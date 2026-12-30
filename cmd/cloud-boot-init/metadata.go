@@ -43,7 +43,8 @@ package main
 //   - `cmdline`, when the image holds a Cosign key: needs
 //     `cloudboot.metadata.cmdline=allow`;
 //   - `insecure`, when the image holds a Cosign key: needs
-//     `cloudboot.metadata.insecure=allow`.
+//     `cloudboot.metadata.insecure=allow`;
+//   - an empty `dns`, when the image holds a Cosign key: nothing allows it.
 //
 // The document can set none of these four `metadata.*` keys itself.
 //
@@ -131,6 +132,7 @@ type metadataPolicy struct {
 	image    bool // image, and an empty plan
 	cmdline  bool // cmdline
 	insecure bool // insecure
+	emptyDNS bool // an empty dns
 }
 
 // metadataPolicyOf reads the policy from the image's command line. It must
@@ -145,6 +147,7 @@ func metadataPolicyOf(cmd map[string]string) metadataPolicy {
 		image:    noKey || cmd["cloudboot.metadata.image"] == "allow",
 		cmdline:  noKey || cmd["cloudboot.metadata.cmdline"] == "allow",
 		insecure: noKey || cmd["cloudboot.metadata.insecure"] == "allow",
+		emptyDNS: noKey,
 	}
 }
 
@@ -174,6 +177,11 @@ func (p metadataPolicy) refusal(key, v string) string {
 	case "cloudboot.insecure":
 		if !p.insecure {
 			return unless + "cloudboot.metadata.insecure=allow"
+		}
+	case "cloudboot.dns":
+		// The plan's dns applies when this one is empty.
+		if v == "" && !p.emptyDNS {
+			return "the image holds a Cosign key and an empty value would let the plan choose the resolvers"
 		}
 	}
 	return ""

@@ -156,7 +156,9 @@ type Client struct {
 	//
 	// It decides on the registry the reference names. For a _service._proto
 	// name that includes the servers its SRV records list, and for any
-	// registry the token server it asks clients to log in to.
+	// registry the token server it asks clients to log in to. After a redirect
+	// to another scheme, host or port it is asked again, with a Ref that has
+	// only the Scheme and Host redirected to.
 	AllowCredentials func(ref *Ref) bool
 
 	tokens     *tokenCache
@@ -204,6 +206,48 @@ func (c *Client) clientFor(ref *Ref) *Client {
 	anon.tokens = c.anonTokens
 	return &anon
 }
+
+// credentialsFollow says whether a request first sent to from may take its
+// credentials to the URL to, where it was redirected. A client without
+// credentials has none to keep back.
+func (c *Client) credentialsFollow(from, to *url.URL) bool {
+	return c.AllowCredentials == nil || c.Username == "" && c.Password == "" && c.BearerToken == "" ||
+		origin(from) == origin(to) || c.AllowCredentials(&Ref{Scheme: to.Scheme, Host: to.Host})
+}
+
+// origin returns the scheme, host and port of u in one form.
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
+
+// roundTrip sends req and follows its redirects, without the credentials where
+// credentialsFollow refuses them: net/http alone keeps them for the same host
+// name and its subdomains, whatever the scheme and port.
+func (c *Client) roundTrip(req *http.Request) (*http.Response, error) {
+	hc := *c.HTTP
+	hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		// Without the header, as after a redirect to a download host, there is
+		// nothing to ask AllowCredentials, which may log its refusal.
+		if r.Header.Get("Authorization") != "" && !c.credentialsFollow(via[0].URL, r.URL) {
+			r.Header.Del("Authorization")
+		}
+		if c.HTTP.CheckRedirect != nil {
+			return c.HTTP.CheckRedirect(r, via)
+		}
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		return nil
+	}
+	return hc.Do(req)
+}
+
+// maxRedirects is the limit net/http applies when CheckRedirect is not set.
+const maxRedirects = 10
 
 // NewClient builds a client with sensible defaults. Auth is read from env
 // REGISTRY_USERNAME / REGISTRY_PASSWORD if not set explicitly.
@@ -619,7 +663,7 @@ func (c *Client) do(ref *Ref, req *http.Request) (*http.Response, error) {
 // handling a single 401 challenge by negotiating a Bearer token.
 func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	c.applyAuth(ref, req)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.roundTrip(req)
 	if err != nil {
 		return nil, err
 	}
@@ -628,6 +672,11 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	}
 	chal := resp.Header.Get("Www-Authenticate")
 	resp.Body.Close()
+	// The server that answered chose the token server in chal, which gets the
+	// username and password.
+	if u := resp.Request.URL; !c.credentialsFollow(req.URL, u) {
+		return nil, fmt.Errorf("redirected to %s://%s, which asks for a login: the credentials are not sent there", u.Scheme, u.Host)
+	}
 	if chal == "" {
 		return nil, errors.New("401 with no Www-Authenticate")
 	}
@@ -645,7 +694,7 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 		r2.Body = body
 	}
 	c.applyAuth(ref, r2)
-	return c.HTTP.Do(r2)
+	return c.roundTrip(r2)
 }
 
 // rewriteHost swaps req.URL.Host (and req.Host) to the given endpoint and
@@ -734,7 +783,7 @@ func (c *Client) fetchBearer(chal, scheme string) (string, error) {
 		}
 		req.SetBasicAuth(c.Username, c.Password)
 	}
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.roundTrip(req)
 	if err != nil {
 		return "", err
 	}

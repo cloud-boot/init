@@ -543,6 +543,7 @@ image's own command line allows them:
 | `image`, or an empty `plan` | when the image holds a Cosign key | `cloudboot.metadata.image=allow` |
 | `cmdline` | when the image holds a Cosign key | `cloudboot.metadata.cmdline=allow` |
 | `insecure` | when the image holds a Cosign key | `cloudboot.metadata.insecure=allow` |
+| an empty `dns` | when the image holds a Cosign key | no setting: leave `cloudboot.dns` off the command line to let the plan choose the resolvers |
 
 "Holds a Cosign key" means that `/etc/cosign.pub` is in the image, whatever
 `cloudboot.cosign` says. The reasons: no signature covers `cloudboot.image`, an
@@ -614,6 +615,10 @@ records list. DNS chooses those servers, and a plan can set the resolvers with
 `dns = […]`: to prevent that, set `cloudboot.dns` on the command line or name the
 servers themselves.
 
+A redirect to another scheme, host or port is followed without the credentials,
+unless that server is allowed too. If it asks for a login, the pull fails, and the
+error names the server to add to `rd.cloudboot.hosts`.
+
 This is about registries only: init also sends the token to
 `cloudboot.metadata.url`, on every image.
 
@@ -630,7 +635,8 @@ particular:
 - a plan embedded in the image: no registry is allowed by default;
 - a plan that only the metadata document names, even if the document also gives
   the token;
-- references that start with `http://`: list the registry as `http://<host>`.
+- references that start with `http://`: list the registry as `http://<host>`;
+- the servers that a registry redirects to, if they need the credentials.
 
 ## Limitations / TODO
 

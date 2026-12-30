@@ -283,6 +283,9 @@ func TestApplyMetadataOverrides_Unsigned(t *testing.T) {
 		{"the document cannot allow image", true, m{}, jsonDoc(`"metadata.image":"allow"`), m{}, `metadata.image="allow"` + onlyImage},
 		{"the document cannot allow cmdline", true, m{}, jsonDoc(`"metadata.cmdline":"allow"`), m{}, `metadata.cmdline="allow"` + onlyImage},
 		{"nor without a key", false, m{}, jsonDoc(`"metadata.cmdline":"allow"`), m{}, `metadata.cmdline="allow"` + onlyImage},
+		{"empty dns", true, m{"cloudboot.dns": "1.1.1.1", okImage: "allow", okCmd: "allow", okHTTP: "allow"}, jsonDoc(`"dns":""`), m{"cloudboot.dns": "1.1.1.1", okImage: "allow", okCmd: "allow", okHTTP: "allow"}, `dns="" ignored: the image holds a Cosign key and an empty value would let the plan choose the resolvers`},
+		{"empty dns, no key", false, m{"cloudboot.dns": "1.1.1.1"}, jsonDoc(`"dns":""`), m{"cloudboot.dns": ""}, ""},
+		{"other dns", true, m{"cloudboot.dns": "1.1.1.1"}, jsonDoc(`"dns":"9.9.9.9"`), m{"cloudboot.dns": "9.9.9.9"}, ""},
 		{"another empty key", true, m{"cloudboot.menu": "1"}, jsonDoc(`"menu":""`), m{"cloudboot.menu": ""}, ""},
 
 		{"HCL2 cmdline", true, m{cmdline: "old"}, hclDoc(`cmdline = "new"`), m{cmdline: "old"}, `cmdline="new"` + needs + okCmd + "=allow"},
