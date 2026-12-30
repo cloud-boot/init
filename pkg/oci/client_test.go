@@ -984,6 +984,66 @@ func TestDo_AllowCredentials_Redirect(t *testing.T) {
 	}
 }
 
+// TestDo_TransportWithoutRequest uses a Transport that leaves Response.Request
+// nil: a 401 must be handled as with any other, redirected or not.
+func TestDo_TransportWithoutRequest(t *testing.T) {
+	for _, tc := range []struct{ location, wantErr string }{
+		{"", "401 with no Www-Authenticate"},
+		{"http://registry.example:81/moved", "redirected to http://registry.example:81, which asks for a login"},
+	} {
+		withSingleEndpoint(t, "registry.example")
+		c := NewClient()
+		c.Username, c.Password = "alice", "s3kret"
+		c.AllowCredentials = func(r *Ref) bool { return r.Host == "registry.example" }
+		c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := &http.Response{StatusCode: 401, Header: http.Header{}, Body: http.NoBody}
+			if tc.location != "" && r.URL.Path != "/moved" {
+				resp.StatusCode = http.StatusTemporaryRedirect
+				resp.Header.Set("Location", tc.location)
+			}
+			return resp, nil
+		})}
+		_, _, err := c.PullManifest(&Ref{Scheme: "http", Host: "registry.example", Repo: "r", Reference: "tag"})
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("location %q: error = %v, want %q", tc.location, err, tc.wantErr)
+		}
+	}
+}
+
+// TestPushBlob_LocationScheme checks that an upload started over https is not
+// completed over http, and that the scheme is otherwise that of Location.
+func TestPushBlob_LocationScheme(t *testing.T) {
+	for _, tc := range []struct{ registry, location, want string }{
+		{"https", "http", "https"},
+		{"https", "https", "https"},
+		{"http", "http", "http"},
+		{"http", "https", "https"},
+	} {
+		withSingleEndpoint(t, "registry.example")
+		c := NewClient()
+		c.Username, c.Password = "alice", "s3kret"
+		got := "no PUT"
+		c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := &http.Response{StatusCode: 404, Header: http.Header{}, Body: http.NoBody, Request: r}
+			switch r.Method {
+			case "POST":
+				resp.StatusCode = 202
+				resp.Header.Set("Location", tc.location+"://registry.example/upload?id=1")
+			case "PUT":
+				resp.StatusCode = 201
+				got = r.URL.Scheme
+			}
+			return resp, nil
+		})}
+		if _, err := c.PushBlob(&Ref{Scheme: tc.registry, Host: "registry.example", Repo: "r"}, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("registry %s, Location %s: PUT over %s, want %s", tc.registry, tc.location, got, tc.want)
+		}
+	}
+}
+
 // TestFetchBearer_AllowCredentials_Redirect checks the token server's own
 // redirect.
 func TestFetchBearer_AllowCredentials_Redirect(t *testing.T) {

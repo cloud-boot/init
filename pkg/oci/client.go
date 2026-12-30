@@ -158,7 +158,9 @@ type Client struct {
 	// name that includes the servers its SRV records list, and for any
 	// registry the token server it asks clients to log in to. After a redirect
 	// to another scheme, host or port it is asked again, with a Ref that has
-	// only the Scheme and Host redirected to.
+	// only the Scheme and Host redirected to. Accepting that one helps only for
+	// the same host name or a subdomain of it: net/http never sends the
+	// credentials on to another name.
 	AllowCredentials func(ref *Ref) bool
 
 	tokens     *tokenCache
@@ -226,10 +228,16 @@ func origin(u *url.URL) string {
 
 // roundTrip sends req and follows its redirects, without the credentials where
 // credentialsFollow refuses them: net/http alone keeps them for the same host
-// name and its subdomains, whatever the scheme and port.
+// name and its subdomains, whatever the scheme and port. It never adds them: to
+// any other host name they do not go, even if credentialsFollow accepts it.
+//
+// The Request of the response is always set, which net/http leaves to the
+// Transport: doOnce reads there which server answered.
 func (c *Client) roundTrip(req *http.Request) (*http.Response, error) {
 	hc := *c.HTTP
+	last := req
 	hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		last = r
 		// Without the header, as after a redirect to a download host, there is
 		// nothing to ask AllowCredentials, which may log its refusal.
 		if r.Header.Get("Authorization") != "" && !c.credentialsFollow(via[0].URL, r.URL) {
@@ -243,7 +251,11 @@ func (c *Client) roundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil
 	}
-	return hc.Do(req)
+	resp, err := hc.Do(req)
+	if resp != nil && resp.Request == nil {
+		resp.Request = last
+	}
+	return resp, err
 }
 
 // maxRedirects is the limit net/http applies when CheckRedirect is not set.
@@ -531,6 +543,11 @@ func (c *Client) PushBlob(ref *Ref, data []byte) (digest.Digest, error) {
 	}
 	if !put.IsAbs() {
 		put = &url.URL{Scheme: ref.Scheme, Host: ref.Host, Path: put.Path, RawQuery: put.RawQuery}
+	}
+	// The PUT goes to ref.Host whatever the host in Location. A registry behind
+	// a TLS proxy may write http there: the credentials must not go in clear.
+	if ref.Scheme == "https" {
+		put.Scheme = "https"
 	}
 	q := put.Query()
 	q.Set("digest", d.String())
