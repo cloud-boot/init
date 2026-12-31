@@ -653,6 +653,10 @@ request; yet the token server it asks clients to log in to receives the username
 and password, unless an HTTPS registry redirected the request through `http`. Name
 that server in the reference instead of the registry that redirects.
 
+Write the port as the redirect does: `cdn.example.com` does not match a redirect
+to `cdn.example.com:443`. A server that the registry's SRV records list is not
+allowed as the target of a redirect unless it is listed itself.
+
 Do not add an `http` server that an HTTPS registry redirects to under its own host
 name or a subdomain: once that server is allowed, the redirect would repeat the
 credentials in clear, so it is refused. If that server needs a login, name it in
@@ -661,9 +665,14 @@ the reference, as `http://<host>`, instead of the registry that redirects.
 #### Before upgrading
 
 If the image uses credentials, with or without a key: earlier versions sent them
-on when a registry redirected to a subdomain of its host name or to another port.
-If such a server needs them, the pull now fails, usually with a 401 or the error
-above. List that server in `rd.cloudboot.hosts`. `*` allows every server.
+on when a registry redirected to a subdomain of its host name, to another port, or
+from `http` to HTTPS on the same host. If such a server needs them, the pull now
+fails, usually with a 401 or the error above. List that server in
+`rd.cloudboot.hosts`. `*` allows every server.
+
+Without a key, earlier versions also logged in to a server with an unrelated name
+when a redirect led there and it answered 401. That login is now refused unless
+the server is listed (see above).
 
 If the image holds a key and uses credentials: earlier
 versions sent them to every registry. List in `rd.cloudboot.hosts` each registry
