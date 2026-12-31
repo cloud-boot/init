@@ -477,6 +477,10 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   [withholds them from](#which-registries-receive-the-credentials), but only if
   init has credentials for the registry that redirects: the token an anonymous
   client was handed is not dropped, so the redirect is refused.
+- If a request to an HTTPS registry is redirected through `http` and then asked
+  for a login, the pull fails and init does not log in, even if a later redirect
+  led back to HTTPS. Name the server that asks for the login in the reference
+  instead of the registry that redirects.
 - A redirect from HTTPS to `http` that repeats no credentials is followed, so
   metadata fetched without a token, or redirected to another host name, can end
   up read over `http`. Whoever can alter it there controls
@@ -636,8 +640,8 @@ error names the server. Add it to `rd.cloudboot.hosts` if it has the registry's
 host name or a subdomain of it. With any other name, the redirected request never
 carries the credentials, so the pull still fails if the registry redirects every
 request; yet the token server it asks clients to log in to receives the username
-and password. Name that server in the reference instead of the registry that
-redirects.
+and password, unless an HTTPS registry redirected the request through `http`. Name
+that server in the reference instead of the registry that redirects.
 
 Do not add an `http` server that an HTTPS registry redirects to under its own host
 name or a subdomain: once that server is allowed, the redirect would repeat the

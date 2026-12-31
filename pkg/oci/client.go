@@ -699,6 +699,11 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	if u := resp.Request.URL; !c.credentialsFollow(req.URL, u) {
 		return nil, fmt.Errorf("redirected to %s://%s, which asks for a login: the credentials are not sent there", u.Scheme, u.Host)
 	}
+	// An answer that came through http proves nothing about who chose chal, even
+	// if the last redirect led back to https.
+	if u := insecureHop(resp.Request); req.URL.Scheme == "https" && u != nil {
+		return nil, fmt.Errorf("asked for a login after a redirect through %s://%s: the credentials are not sent", u.Scheme, u.Host)
+	}
 	if chal == "" {
 		return nil, errors.New("401 with no Www-Authenticate")
 	}
@@ -717,6 +722,19 @@ func (c *Client) doOnce(ref *Ref, req *http.Request) (*http.Response, error) {
 	}
 	c.applyAuth(ref, r2)
 	return c.roundTrip(r2)
+}
+
+// insecureHop returns the URL of the last request not sent over https among r
+// and those whose redirects led to it, or nil. Request.Response is the redirect
+// that caused a request; a Transport may leave its Request nil.
+func insecureHop(r *http.Request) *url.URL {
+	for r != nil && r.URL.Scheme == "https" && r.Response != nil {
+		r = r.Response.Request
+	}
+	if r != nil && r.URL.Scheme != "https" {
+		return r.URL
+	}
+	return nil
 }
 
 // rewriteHost swaps req.URL.Host (and req.Host) to the given endpoint and
