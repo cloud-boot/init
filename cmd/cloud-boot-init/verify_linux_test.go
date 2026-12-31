@@ -182,6 +182,24 @@ func TestUnpinnedRefs(t *testing.T) {
 	}
 }
 
+func TestWarnUnpinned(t *testing.T) {
+	target := &plan.Target{Name: "primary", Kernel: "reg.example/k:v1", Initrd: "reg.example/i:v1"}
+	logged := captureLog(t)
+	warnUnpinned(nil, target)
+	if logged.Len() != 0 {
+		t.Errorf("no signature is checked, yet it logs %q", logged)
+	}
+	warnUnpinned(&cosign.Verifier{}, target)
+	for _, role := range []string{"kernel", "initrd"} {
+		if want := `WARNING: the ` + role + ` reference of target "primary" is a tag`; !strings.Contains(logged.String(), want) {
+			t.Errorf("logged %q, want it to contain %q", logged, want)
+		}
+	}
+	if strings.Contains(logged.String(), "reg.example") {
+		t.Errorf("the log prints the reference: %q", logged)
+	}
+}
+
 // TestPullPlan_OnlyTheVerifiedPlan pins that the plan init boots from is the
 // one whose signature was checked, even when the registry changes its answer
 // between the two requests.

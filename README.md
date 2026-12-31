@@ -467,6 +467,21 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   to an `http` token server named by a registry reached over HTTPS. On an image
   that holds a Cosign key, only the registries its command line names receive
   them: see [below](#which-registries-receive-the-credentials).
+- A redirect from HTTPS to `http` is refused when following it would repeat
+  credentials: those of the registry, the token it hands out (to anonymous
+  clients too), the metadata token, or the OpenStack application credential.
+  This includes a registry that redirects its blobs to `http` on the same host
+  name or a subdomain of it. To any other host name, a registry's credentials
+  are not repeated and the redirect is followed. The same goes for an `http`
+  server that an image holding a Cosign key
+  [withholds them from](#which-registries-receive-the-credentials), but only if
+  init has credentials for the registry that redirects: the token an anonymous
+  client was handed is not dropped, so the redirect is refused.
+- A redirect from HTTPS to `http` that repeats no credentials is followed, so
+  metadata fetched without a token, or redirected to another host name, can end
+  up read over `http`. Whoever can alter it there controls
+  [what metadata may change](#what-metadata-may-change): use a metadata server
+  that does not redirect to `http`.
 - Trust comes from the CA bundle Go's `crypto/x509` finds at the standard
   paths; ship `/etc/ssl/certs/ca-certificates.crt` in the initramfs if you
   use a private CA.
@@ -507,9 +522,9 @@ target "primary" {
 }
 ```
 
-When a key is present, init logs a warning for each artifact the chosen target
-names by tag, `cloudboot.image=` included: no signature covers what the
-registry serves for it. It still boots it.
+When a key is present, and unless `cloudboot.cosign=off`, init logs a warning
+for each artifact the chosen target names by tag, `cloudboot.image=` included:
+no signature covers what the registry serves for it. It still boots it.
 
 A signature says that the holder of the key signed this manifest. It does not
 say which repository or tag the manifest belongs to, nor that it is the latest:
@@ -624,6 +639,11 @@ request; yet the token server it asks clients to log in to receives the username
 and password. Name that server in the reference instead of the registry that
 redirects.
 
+Do not add an `http` server that an HTTPS registry redirects to under its own host
+name or a subdomain: once that server is allowed, the redirect would repeat the
+credentials in clear, so it is refused. If that server needs a login, name it in
+the reference, as `http://<host>`, instead of the registry that redirects.
+
 This is about registries only: init also sends the token to
 `cloudboot.metadata.url`, on every image.
 
@@ -642,7 +662,7 @@ particular:
   the token;
 - references that start with `http://`: list the registry as `http://<host>`;
 - the servers that a registry redirects to under its own host name or a subdomain,
-  if they need the credentials.
+  if they need the credentials, except from HTTPS to `http` (see above).
 
 ## Limitations / TODO
 

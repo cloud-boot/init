@@ -24,6 +24,8 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/net/http2"
+
+	"github.com/cloud-boot/init/internal/httpc"
 )
 
 // Custom artifact media types for kernel/initrd/cmdline/modules/plan blobs.
@@ -134,6 +136,9 @@ func (r *Ref) base() string { return fmt.Sprintf("%s://%s/v2/%s", r.Scheme, r.Ho
 
 // Client is an OCI v2 client.
 type Client struct {
+	// HTTP sends the requests. The one NewClient sets refuses to repeat
+	// credentials over http after a redirect from https; a replacement has
+	// to do it with its own CheckRedirect.
 	HTTP     *http.Client
 	Username string
 	Password string
@@ -251,7 +256,7 @@ func (c *Client) roundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil
 	}
-	resp, err := hc.Do(req)
+	resp, err := httpc.Do(&hc, req)
 	if resp != nil && resp.Request == nil {
 		resp.Request = last
 	}
@@ -278,7 +283,7 @@ const maxRedirects = 10
 // and returns the conn unwrapped — http2 then runs its own framing
 // directly on the TCP stream (no TLS, no upgrade dance).
 func NewClient() *Client {
-	httpClient := &http.Client{Timeout: 60 * time.Second}
+	httpClient := httpc.New(60 * time.Second)
 	if os.Getenv("REGISTRY_HTTP2_CLEARTEXT") == "1" {
 		httpClient.Transport = &http2.Transport{
 			AllowHTTP: true,

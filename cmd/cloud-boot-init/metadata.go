@@ -65,6 +65,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/cloud-boot/init/internal/httpc"
 )
 
 // applyMetadataOverrides fetches the JSON document at url and
@@ -85,8 +87,7 @@ func applyMetadataOverrides(url string, cmd map[string]string) error {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	req.Header.Set("Accept", "application/json")
-	c := &http.Client{Timeout: 10 * time.Second}
-	resp, err := c.Do(req)
+	resp, err := httpc.Do(httpc.New(10*time.Second), req)
 	if err != nil {
 		return fmt.Errorf("fetch %s: %w", url, err)
 	}

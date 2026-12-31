@@ -164,6 +164,20 @@ func TestErrStatus_NoQuery(t *testing.T) {
 	}
 }
 
+func TestFetchBearer_ErrorHasNoQuery(t *testing.T) {
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, closed.URL+"/store?sig=hunter2", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	_, err := NewClient().fetchBearer(`Bearer realm="`+srv.URL+`"`, "http")
+	wantErr(t, err, closed.URL+"/store")
+	if err != nil && strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("the error prints the query: %v", err)
+	}
+}
+
 // TestFetchBearer_CredentialsStayEncrypted: an https registry cannot have the
 // password sent in clear by naming an http token server.
 func TestFetchBearer_CredentialsStayEncrypted(t *testing.T) {
@@ -197,6 +211,122 @@ func TestFetchBearer_CredentialsStayEncrypted(t *testing.T) {
 		if (requests == 0) != tc.refused {
 			t.Errorf("%s: %d request(s) to the token server", tc.name, requests)
 		}
+	}
+}
+
+// TestClient_CredentialsStayEncrypted: whichever way an https registry points
+// at an http server, that server gets no credentials.
+func TestClient_CredentialsStayEncrypted(t *testing.T) {
+	received := 0
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
+	defer plain.Close()
+	// Set per case: the realm the registry names, and where it redirects.
+	var realm, blob string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, password, _ := r.BasicAuth()
+		switch {
+		case r.URL.Path == "/token":
+			http.Redirect(w, r, plain.URL+"/token", http.StatusTemporaryRedirect)
+		case r.URL.Path == "/good-token":
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		case realm != "" && password != "":
+			w.Header().Set("Www-Authenticate", `Bearer realm="`+realm+`"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			http.Redirect(w, r, blob, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+	for _, tc := range []struct{ name, realm string }{
+		{"blob", ""},
+		{"blob, once a token is obtained", srv.URL + "/good-token"},
+		{"realm in http", plain.URL + "/token"},
+		{"realm in https that redirects", srv.URL + "/token"},
+	} {
+		realm, blob, received = tc.realm, plain.URL+"/blob?sig=hunter2", 0
+		c := NewClient()
+		c.HTTP.Transport = srv.Client().Transport
+		c.Username, c.Password = "robot", "x"
+		_, err := c.PullBlob(newRefForServer(t, srv, "r", "tag"), testDigest, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "the credentials are not sent there") {
+			t.Errorf("%s: err = %v, want a refusal", tc.name, err)
+		} else if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: the error prints the query: %v", tc.name, err)
+		}
+		if received != 0 {
+			t.Errorf("%s: %d request(s) sent over http", tc.name, received)
+		}
+	}
+}
+
+// TestClient_RedirectToHTTP_AllowCredentials: an https registry redirects to
+// http on the same host name. When AllowCredentials refuses the http server,
+// the credentials are dropped and the redirect is followed; when it accepts
+// it, the redirect is refused, since the credentials would go in clear.
+func TestClient_RedirectToHTTP_AllowCredentials(t *testing.T) {
+	for _, allowHTTP := range []bool{false, true} {
+		var received []string
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			received = append(received, "authorization="+r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+			_, _ = w.Write([]byte("{}"))
+		}))
+		defer plain.Close()
+		sent := false
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sent = r.Header.Get("Authorization") != ""
+			http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+		}))
+		defer srv.Close()
+		c := NewClient()
+		c.HTTP.Transport = srv.Client().Transport
+		c.Username, c.Password = "robot", "x"
+		c.AllowCredentials = func(r *Ref) bool { return allowHTTP || r.Scheme == "https" }
+		_, _, err := c.PullManifest(newRefForServer(t, srv, "r", "tag"))
+		if !sent {
+			t.Errorf("allowHTTP %v: the registry received no credentials", allowHTTP)
+		}
+		got := strings.Join(received, " ")
+		if allowHTTP {
+			wantErr(t, err, "the credentials are not sent there")
+			if got != "" {
+				t.Errorf("sent over http: %q", got)
+			}
+		} else if err != nil || got != "authorization=" {
+			t.Errorf("received over http = %q, err = %v, want one request without credentials", got, err)
+		}
+	}
+}
+
+// TestClient_RedirectToHTTP_AnonymousToken: a client without credentials keeps
+// the token the registry handed it, even if AllowCredentials refuses the http
+// server, so the redirect that would repeat it is refused.
+func TestClient_RedirectToHTTP_AnonymousToken(t *testing.T) {
+	received := 0
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
+	defer plain.Close()
+	redirected := false
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token":
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		case r.Header.Get("Authorization") == "":
+			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+r.Host+`/token"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			redirected = true
+			http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient()
+	c.HTTP.Transport = srv.Client().Transport
+	c.Username, c.Password, c.BearerToken = "", "", ""
+	c.AllowCredentials = func(*Ref) bool { return false }
+	_, _, err := c.PullManifest(newRefForServer(t, srv, "r", "tag"))
+	wantErr(t, err, "the credentials are not sent there")
+	if !redirected || received != 0 {
+		t.Errorf("redirected with the token = %v, requests over http = %d, want true and 0", redirected, received)
 	}
 }
 

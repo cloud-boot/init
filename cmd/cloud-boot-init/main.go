@@ -239,11 +239,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("resolve target: %w", err)
 	}
-	if verifier != nil {
-		for _, role := range unpinnedRefs(target) {
-			log.Printf("cosign: WARNING: the %s reference of target %q is a tag, not a digest: no signature covers what the registry serves for it", role, target.Name)
-		}
-	}
+	warnUnpinned(verifier, target)
 	// Plan-level DNS override is applied AFTER the plan is fetched: it
 	// can't influence the plan-fetch itself (chicken/egg) but it shapes
 	// every SRV lookup the target / modloop / etc. refs do afterwards.
@@ -939,6 +935,17 @@ func pollLLDP(ch <-chan *lldp.Facts) *lldp.Facts {
 		return f
 	default:
 		return nil
+	}
+}
+
+// warnUnpinned logs a warning for each artifact t names by tag, when
+// signatures are checked at all.
+func warnUnpinned(verifier *cosign.Verifier, t *plan.Target) {
+	if verifier == nil {
+		return
+	}
+	for _, role := range unpinnedRefs(t) {
+		log.Printf("cosign: WARNING: the %s reference of target %q is a tag, not a digest: no signature covers what the registry serves for it", role, t.Name)
 	}
 }
 
