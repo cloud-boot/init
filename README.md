@@ -479,8 +479,9 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   client was handed is not dropped, so the redirect is refused.
 - If a request to an HTTPS registry is redirected through `http` and then asked
   for a login, the pull fails and init does not log in, even if a later redirect
-  led back to HTTPS. Name the server that asks for the login in the reference
-  instead of the registry that redirects.
+  led back to HTTPS. The error can name the `http` step instead of the server that
+  asks for the login. Once you know which server that is, and that it is the right
+  one, name it in the reference instead of the registry that redirects.
 - A redirect from HTTPS to `http` that repeats no credentials is followed, so
   metadata fetched without a token, or redirected to another host name, can end
   up read over `http`. Whoever can alter it there controls
@@ -625,10 +626,10 @@ image that holds one sends them only to:
   `rd.cloudboot.hosts=registry.example.com,mirror.example.com:5000`. The document
   cannot set this key. `*` allows every registry.
 
-The host and port must be the same as in the reference; the case of the host does
-not matter. Over plain HTTP, the credentials are sent only if `cloudboot.insecure`
-is `1`, or if the entry or the command line's reference starts with `http://` or
-names `localhost` or `127.0.0.1`. Allowing a registry also allows the token server
+The host and port must be the same as in the reference; the case of the host and
+of `http://` or `https://` does not matter. Over plain HTTP, the credentials are
+sent only if `cloudboot.insecure` is `1`, or if the entry or the command line's
+reference starts with `http://` or names `localhost` or `127.0.0.1`. Allowing a registry also allows the token server
 it asks clients to log in to and, for a `_service._proto` name, the servers its SRV
 records list. DNS chooses those servers, and a plan can set the resolvers with
 `dns = […]`: to prevent that, set `cloudboot.dns` on the command line or name the
