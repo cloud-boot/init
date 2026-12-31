@@ -60,6 +60,13 @@ func TestParseRef(t *testing.T) {
 		{"localhost:x@example.net/r:t", "https", "localhost:x@example.net", "r", "t"},
 		{"r.example.com/p/r@" + testDigest, "https", "r.example.com", "p/r", testDigest},
 		{"r.example.com/r", "https", "r.example.com", "r", "latest"},
+		// Only the scheme and the host are put in lower case.
+		{"HTTPS://Registry.Example.COM:5000/Repo:Tag", "https", "registry.example.com:5000", "Repo", "Tag"},
+		{"Http://registry.example.com/repo:tag", "http", "registry.example.com", "repo", "tag"},
+		{"LocalHost:5000/r:t", "http", "localhost:5000", "r", "t"},
+		{"_HTTPS._TCP.Example.com/r:t", "https", "_https._tcp.example.com", "r", "t"},
+		{"User:Pa%Ss@Registry.Example.com/r:t", "https", "User:Pa%Ss@registry.example.com", "r", "t"},
+		{"[FE80::1%25Eth0]:5000/r:t", "https", "[fe80::1%25Eth0]:5000", "r", "t"},
 	}
 	for _, c := range cases {
 		r, err := ParseRef(c.in)
@@ -1016,6 +1023,7 @@ func TestDo_TransportWithoutRequest(t *testing.T) {
 func TestPushBlob_LocationScheme(t *testing.T) {
 	for _, tc := range []struct{ registry, location, want string }{
 		{"https", "http", "https"},
+		{"HTTPS", "http", "https"},
 		{"https", "https", "https"},
 		{"http", "http", "http"},
 		{"http", "https", "https"},
@@ -1036,7 +1044,11 @@ func TestPushBlob_LocationScheme(t *testing.T) {
 			}
 			return resp, nil
 		})}
-		if _, err := c.PushBlob(&Ref{Scheme: tc.registry, Host: "registry.example", Repo: "r"}, []byte("x")); err != nil {
+		ref, err := ParseRef(tc.registry + "://registry.example/r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.PushBlob(ref, []byte("x")); err != nil {
 			t.Fatal(err)
 		}
 		if got != tc.want {

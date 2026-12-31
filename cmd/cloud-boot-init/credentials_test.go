@@ -56,6 +56,9 @@ func TestClientAfterMetadata_Hosts(t *testing.T) {
 		{"http, listed as http", false, m{credentialHostsKey: "http://reg.example.com"}, "http://reg.example.com/a:b", true},
 		{"https, listed as http", false, m{credentialHostsKey: "http://reg.example.com"}, "reg.example.com/a:b", true},
 		{"localhost", false, m{credentialHostsKey: "localhost:5000"}, "localhost:5000/a:b", true},
+		{"http, listed in upper case", false, m{credentialHostsKey: "HTTP://REG.example.com"}, "http://reg.example.com/a:b", true},
+		{"https in upper case", false, m{"cloudboot.plan": plan}, "HTTPS://REG.example.com/a:b", true},
+		{"http in upper case, plan is https", false, m{"cloudboot.plan": plan}, "HTTP://reg.example.com/a:b", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setCosignKey(t, !tc.noKey)

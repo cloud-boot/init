@@ -71,7 +71,7 @@ const (
 
 // Ref describes a fully-parsed image reference.
 type Ref struct {
-	Scheme    string // http or https
+	Scheme    string // http or https, in lower case
 	Host      string // host[:port]
 	Repo      string // name/space
 	Reference string // tag or digest
@@ -80,6 +80,9 @@ type Ref struct {
 // ParseRef parses "registry.example.com/path/to/repo:tag" or "@digest".
 // http:// or https:// can be explicit; otherwise https is assumed
 // unless host is localhost or 127.0.0.1.
+//
+// The scheme and the host are returned in lower case, so that the rest of init
+// can compare them as they are. The repository and the tag keep their case.
 //
 // A leading "/" is refused: it is a local path, never a registry. Without
 // this, "/x://127.0.0.1/r:t" would parse with scheme "/x", which the
@@ -91,7 +94,7 @@ func ParseRef(s string) (*Ref, error) {
 	}
 	scheme := "https"
 	if i := strings.Index(s, "://"); i >= 0 {
-		scheme = s[:i]
+		scheme = strings.ToLower(s[:i])
 		s = s[i+3:]
 	}
 	slash := strings.Index(s, "/")
@@ -99,7 +102,7 @@ func ParseRef(s string) (*Ref, error) {
 		// Not quoted: "user:password@host" also ends up here.
 		return nil, errors.New("image reference without a repository, want host/repository:tag")
 	}
-	host, rest := s[:slash], s[slash+1:]
+	host, rest := lowerHost(s[:slash]), s[slash+1:]
 	if isLocalHost(host) {
 		if !strings.HasPrefix(s, "https") {
 			scheme = "http"
@@ -120,6 +123,17 @@ func ParseRef(s string) (*Ref, error) {
 		repo, ref = rest[:i], rest[i+1:]
 	}
 	return &Ref{Scheme: scheme, Host: host, Repo: repo, Reference: ref}, nil
+}
+
+// lowerHost returns host in lower case, except the two parts whose case counts:
+// a "user:password@" before the name, and the zone of an IPv6 address, which is
+// the name of a network interface ("[fe80::1%25Eth0]").
+func lowerHost(host string) string {
+	start, end := strings.LastIndex(host, "@")+1, len(host)
+	if i := strings.Index(host[start:], "%"); i >= 0 {
+		end = start + i
+	}
+	return host[:start] + strings.ToLower(host[start:end]) + host[end:]
 }
 
 // isLocalHost reports whether host is exactly localhost or 127.0.0.1, with
