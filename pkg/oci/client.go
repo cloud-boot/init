@@ -175,12 +175,20 @@ type Client struct {
 	//
 	// It decides on the registry the reference names. For a _service._proto
 	// name that includes the servers its SRV records list, and for any
-	// registry the token server it asks clients to log in to. After a redirect
-	// to another scheme, host or port it is asked again, with a Ref that has
-	// only the Scheme and Host redirected to. Accepting that one helps only for
-	// the same host name or a subdomain of it: net/http never sends the
-	// credentials on to another name.
+	// registry the token server it asks clients to log in to. It does not decide
+	// on redirects: AllowRedirect does.
 	AllowCredentials func(ref *Ref) bool
+
+	// AllowRedirect, when non-nil, says whether the credentials may go to a
+	// server reached by a redirect to another scheme, host or port. It gets a
+	// Ref that has only the Scheme and Host redirected to, and is called like
+	// AllowCredentials. nil refuses every such server, as the OCI distribution
+	// spec asks of a client not configured otherwise.
+	//
+	// Accepting sends the credentials on only for the same host name or a
+	// subdomain of it: net/http never repeats them to another name. For any
+	// name, it lets the server choose the token server to log in to.
+	AllowRedirect func(to *Ref) bool
 
 	tokens     *tokenCache
 	anonTokens *tokenCache // for tokens got without credentials
@@ -232,8 +240,8 @@ func (c *Client) clientFor(ref *Ref) *Client {
 // credentials to the URL to, where it was redirected. A client without
 // credentials has none to keep back.
 func (c *Client) credentialsFollow(from, to *url.URL) bool {
-	return c.AllowCredentials == nil || c.Username == "" && c.Password == "" && c.BearerToken == "" ||
-		origin(from) == origin(to) || c.AllowCredentials(&Ref{Scheme: to.Scheme, Host: to.Host})
+	return c.Username == "" && c.Password == "" && c.BearerToken == "" || origin(from) == origin(to) ||
+		c.AllowRedirect != nil && c.AllowRedirect(&Ref{Scheme: to.Scheme, Host: to.Host})
 }
 
 // origin returns the scheme, host and port of u in one form.
@@ -258,7 +266,7 @@ func (c *Client) roundTrip(req *http.Request) (*http.Response, error) {
 	hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		last = r
 		// Without the header, as after a redirect to a download host, there is
-		// nothing to ask AllowCredentials, which may log its refusal.
+		// nothing to ask AllowRedirect, which may log its refusal.
 		if r.Header.Get("Authorization") != "" && !c.credentialsFollow(via[0].URL, r.URL) {
 			r.Header.Del("Authorization")
 		}

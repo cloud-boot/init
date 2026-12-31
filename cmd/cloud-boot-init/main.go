@@ -82,11 +82,11 @@
 //		ip=<klibc spec>           static IPv4 instead of DHCP
 //		rd.cloudboot.user=...     registry basic-auth user
 //		rd.cloudboot.pass=...     registry basic-auth pass
-//		rd.cloudboot.hosts=h[,h...]  when /etc/cosign.pub is present, the
-//		                          registries that may receive the credentials
-//		                          besides those of cloudboot.plan and
-//		                          cloudboot.image on the command line; "*"
-//		                          for every registry
+//		rd.cloudboot.hosts=h[,h...]  the servers that may receive the
+//		                          credentials besides those of cloudboot.plan
+//		                          and cloudboot.image on the command line; "*"
+//		                          for every server. Without /etc/cosign.pub,
+//		                          only for servers a registry redirects to
 //
 //	  Disk mode (selected when cloudboot.disk= is present):
 //		cloudboot.disk=<device>       device to mount, e.g. /dev/vda2
