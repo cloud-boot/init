@@ -14,23 +14,22 @@ import (
 // the "cloudboot." prefix, cannot set it.
 const credentialHostsKey = "rd.cloudboot.hosts"
 
-// credentialHosts is the set of registries that may receive the registry
-// credentials. The nil value allows every registry.
+// credentialHosts is a set of servers that may receive the registry
+// credentials. The nil value allows every server.
 type credentialHosts struct {
 	any  bool // rd.cloudboot.hosts holds "*"
 	refs []*oci.Ref
 }
 
-// credentialHostsOf reads the set from the image's command line: the
+// credentialHostsOf reads the servers the image's command line names: the
 // registries of cloudboot.plan and cloudboot.image, plus those listed in
 // rd.cloudboot.hosts. It must run before a metadata document is applied to cmd.
-// It returns nil, no restriction, when the image holds no Cosign key; a key
-// that cannot be read counts as present, as in metadataPolicyOf.
-func credentialHostsOf(cmd map[string]string) *credentialHosts {
-	if _, err := os.Stat(cosignKeyPath); os.IsNotExist(err) {
-		return nil
-	}
-	h := &credentialHosts{}
+//
+// It adds them to h, the set for servers reached by a redirect, and returns the
+// set for registries that a reference names: h too, or nil, no restriction, when
+// the image holds no Cosign key. A key that cannot be read counts as present, as
+// in metadataPolicyOf.
+func credentialHostsOf(cmd map[string]string, h *credentialHosts) *credentialHosts {
 	// A reference that does not parse allows nothing; pulling it reports why.
 	for _, key := range []string{"cloudboot.plan", "cloudboot.image"} {
 		if ref, err := oci.ParseRef(cmd[key]); err == nil {
@@ -48,11 +47,14 @@ func credentialHostsOf(cmd map[string]string) *credentialHosts {
 			h.refs = append(h.refs, ref)
 		}
 	}
+	if _, err := os.Stat(cosignKeyPath); os.IsNotExist(err) {
+		return nil
+	}
 	return h
 }
 
-// allows reports whether ref's registry is in the set. One listed for https
-// gets the credentials over plain HTTP only if insecure is set.
+// allows reports whether ref's server is in the set. One listed for https gets
+// the credentials over plain HTTP only if insecure is set.
 func (h *credentialHosts) allows(ref *oci.Ref, insecure bool) bool {
 	if h == nil || h.any {
 		return true
@@ -72,16 +74,19 @@ func (h *credentialHosts) allows(ref *oci.Ref, insecure bool) bool {
 //
 // A failed metadata fetch is logged, and boot goes on with cmd as it was.
 func clientAfterMetadata(cmd map[string]string) *oci.Client {
-	hosts := credentialHostsOf(cmd)
+	redirects := &credentialHosts{}
+	hosts := credentialHostsOf(cmd, redirects)
 	if mdURL := cmd["cloudboot.metadata.url"]; mdURL != "" {
 		if err := applyMetadataOverrides(mdURL, cmd); err != nil {
 			log.Printf("metadata: %v (continuing with cmdline values)", err)
 		}
 	}
-	return newClient(cmd, hosts)
+	return newClient(cmd, hosts, redirects)
 }
 
-func newClient(cmd map[string]string, hosts *credentialHosts) *oci.Client {
+// newClient returns a client that sends the credentials to the registries in
+// hosts, and across a redirect only to the servers in redirects.
+func newClient(cmd map[string]string, hosts, redirects *credentialHosts) *oci.Client {
 	c := oci.NewClient()
 	if u, ok := cmd["rd.cloudboot.user"]; ok {
 		c.Username = u
@@ -100,7 +105,7 @@ func newClient(cmd map[string]string, hosts *credentialHosts) *oci.Client {
 	}
 	insecure := cmd["cloudboot.insecure"] == "1"
 	var warned sync.Map // layers are pulled in parallel
-	c.AllowCredentials = func(ref *oci.Ref) bool {
+	allow := func(hosts *credentialHosts, ref *oci.Ref, why string) bool {
 		if hosts.allows(ref, insecure) {
 			return true
 		}
@@ -108,9 +113,15 @@ func newClient(cmd map[string]string, hosts *credentialHosts) *oci.Client {
 		host := ref.Host[strings.LastIndex(ref.Host, "@")+1:]
 		base := ref.Scheme + "://" + host
 		if _, done := warned.LoadOrStore(base, true); !done {
-			log.Printf("registry: WARNING: credentials not sent to %s: the image holds a Cosign key and its command line does not name this registry in cloudboot.plan, cloudboot.image or %s", base, credentialHostsKey)
+			log.Printf("registry: WARNING: credentials not sent to %s: %s and the image's command line does not name this server in cloudboot.plan, cloudboot.image or %s", base, why, credentialHostsKey)
 		}
 		return false
+	}
+	c.AllowCredentials = func(ref *oci.Ref) bool {
+		return allow(hosts, ref, "the image holds a Cosign key")
+	}
+	c.AllowRedirect = func(to *oci.Ref) bool {
+		return allow(redirects, to, "a registry redirected there")
 	}
 	return c
 }

@@ -903,31 +903,33 @@ func TestDo_AllowCredentials_TokenServer(t *testing.T) {
 	}
 }
 
-// TestDo_AllowCredentials_Redirect redirects from one port of 127.0.0.1 to
-// another: net/http keeps the Authorization header there, as the host name is
-// the same.
-func TestDo_AllowCredentials_Redirect(t *testing.T) {
+// TestDo_AllowRedirect redirects from one port of 127.0.0.1 to another:
+// net/http keeps the Authorization header there, as the host name is the same.
+func TestDo_AllowRedirect(t *testing.T) {
 	const basic = "Basic YWxpY2U6czNrcmV0"
 	for _, tc := range []struct {
 		name           string
 		bearer         string
 		login          bool // the server redirected to answers 401
 		samePort       bool // the redirect stays on the registry
-		restrict       bool // AllowCredentials is set
-		allowOther     bool
+		configured     bool // AllowRedirect is set
+		allowOther     bool // and accepts the other port
 		noCredentials  bool
 		want           string // Authorization received after the redirect
 		wantErr        string
 		wantTokenUsers string
 	}{
-		{name: "other port, refused", restrict: true},
-		{name: "other port, bearer refused", bearer: "tok", restrict: true},
-		{name: "other port, allowed", restrict: true, allowOther: true, want: basic},
-		{name: "no restriction", want: basic},
-		{name: "same port", samePort: true, restrict: true, want: basic},
-		{name: "login on the other port, refused", login: true, restrict: true, wantErr: "asks for a login"},
-		{name: "login on the other port, allowed", login: true, restrict: true, allowOther: true, want: "Bearer t", wantTokenUsers: "alice,"},
-		{name: "login on the other port, no credentials", login: true, restrict: true, noCredentials: true, want: "Bearer t", wantTokenUsers: ","},
+		{name: "other port, refused", configured: true},
+		{name: "other port, bearer refused", bearer: "tok", configured: true},
+		{name: "other port, allowed", configured: true, allowOther: true, want: basic},
+		{name: "other port, not configured"},
+		{name: "other port, bearer, not configured", bearer: "tok"},
+		{name: "same port", samePort: true, configured: true, want: basic},
+		{name: "same port, not configured", samePort: true, want: basic},
+		{name: "login on the other port, refused", login: true, configured: true, wantErr: "asks for a login"},
+		{name: "login on the other port, not configured", login: true, wantErr: "asks for a login"},
+		{name: "login on the other port, allowed", login: true, configured: true, allowOther: true, want: "Bearer t", wantTokenUsers: "alice,"},
+		{name: "login on the other port, no credentials", login: true, configured: true, noCredentials: true, want: "Bearer t", wantTokenUsers: ","},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, tokenUsers := "no request", ""
@@ -968,9 +970,11 @@ func TestDo_AllowCredentials_Redirect(t *testing.T) {
 			if tc.noCredentials {
 				c.Username, c.Password = "", ""
 			}
-			if tc.restrict {
-				c.AllowCredentials = func(r *Ref) bool {
-					return r.Scheme == "http" && (r.Host == "registry.example" || tc.allowOther && "http://"+r.Host == other.URL)
+			// It accepts everything, to show that it does not decide here.
+			c.AllowCredentials = func(*Ref) bool { return true }
+			if tc.configured {
+				c.AllowRedirect = func(r *Ref) bool {
+					return tc.allowOther && r.Scheme+"://"+r.Host == other.URL
 				}
 			}
 			// The endpoint is not the name in the reference, as with SRV.
@@ -991,6 +995,46 @@ func TestDo_AllowCredentials_Redirect(t *testing.T) {
 	}
 }
 
+// TestDo_AllowRedirect_Subdomain: net/http repeats the Authorization header to
+// a subdomain of the registry, which can be another party's server.
+func TestDo_AllowRedirect_Subdomain(t *testing.T) {
+	const basic = "Basic YWxpY2U6czNrcmV0"
+	for _, tc := range []struct {
+		name  string
+		allow func(*Ref) bool
+		want  string
+	}{
+		{"not configured", nil, ""},
+		{"refused", func(*Ref) bool { return false }, ""},
+		{"allowed", func(r *Ref) bool { return r.Scheme == "https" && r.Host == "cdn.registry.example" }, basic},
+	} {
+		withSingleEndpoint(t, "registry.example")
+		c := NewClient()
+		c.Username, c.Password = "alice", "s3kret"
+		c.AllowRedirect = tc.allow
+		received := map[string]string{}
+		c.HTTP.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			received[r.URL.Host] = r.Header.Get("Authorization")
+			resp := &http.Response{StatusCode: 200, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader("{}"))}
+			resp.Header.Set("Content-Type", ocispec.MediaTypeImageManifest)
+			if r.URL.Host == "registry.example" {
+				resp.StatusCode = http.StatusTemporaryRedirect
+				resp.Header.Set("Location", "https://cdn.registry.example/moved")
+			}
+			return resp, nil
+		})
+		if _, _, err := c.PullManifest(&Ref{Scheme: "https", Host: "registry.example", Repo: "r", Reference: "tag"}); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := received["registry.example"]; got != basic {
+			t.Errorf("%s: the registry received %q, want %q", tc.name, got, basic)
+		}
+		if got, ok := received["cdn.registry.example"]; !ok || got != tc.want {
+			t.Errorf("%s: the subdomain received %q (requested: %v), want %q", tc.name, got, ok, tc.want)
+		}
+	}
+}
+
 // TestDo_TransportWithoutRequest uses a Transport that leaves Response.Request
 // nil: a 401 must be handled as with any other, redirected or not.
 func TestDo_TransportWithoutRequest(t *testing.T) {
@@ -1002,7 +1046,6 @@ func TestDo_TransportWithoutRequest(t *testing.T) {
 		withSingleEndpoint(t, "registry.example")
 		c := NewClient()
 		c.Username, c.Password = "alice", "s3kret"
-		c.AllowCredentials = func(r *Ref) bool { return r.Host == "registry.example" }
 		c.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			resp := &http.Response{StatusCode: 401, Header: http.Header{}, Body: http.NoBody}
 			if tc.location != "" && r.URL.Path != "/moved" {
@@ -1057,9 +1100,8 @@ func TestPushBlob_LocationScheme(t *testing.T) {
 	}
 }
 
-// TestFetchBearer_AllowCredentials_Redirect checks the token server's own
-// redirect.
-func TestFetchBearer_AllowCredentials_Redirect(t *testing.T) {
+// TestFetchBearer_AllowRedirect checks the token server's own redirect.
+func TestFetchBearer_AllowRedirect(t *testing.T) {
 	for _, allow := range []bool{true, false} {
 		user := "no request"
 		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1071,7 +1113,7 @@ func TestFetchBearer_AllowCredentials_Redirect(t *testing.T) {
 		defer realm.Close()
 		c := NewClient()
 		c.Username, c.Password = "alice", "s3kret"
-		c.AllowCredentials = func(*Ref) bool { return allow }
+		c.AllowRedirect = func(*Ref) bool { return allow }
 		if _, err := c.fetchBearer(`Bearer realm="`+realm.URL+`"`, "http"); err != nil {
 			t.Fatal(err)
 		}
@@ -1081,10 +1123,10 @@ func TestFetchBearer_AllowCredentials_Redirect(t *testing.T) {
 	}
 }
 
-// TestDo_AllowCredentials_DownloadHost redirects to another host name, where
-// net/http has already dropped the header: AllowCredentials, which logs its
-// refusals, is asked about the registry only.
-func TestDo_AllowCredentials_DownloadHost(t *testing.T) {
+// TestDo_AllowRedirect_DownloadHost redirects to another host name, where
+// net/http has already dropped the header: AllowRedirect, which may log its
+// refusals, is not asked.
+func TestDo_AllowRedirect_DownloadHost(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.Host, "127.0.0.1:") {
 			http.Redirect(w, r, "http://localhost:"+r.Host[len("127.0.0.1:"):]+r.URL.Path, http.StatusTemporaryRedirect)
@@ -1103,6 +1145,7 @@ func TestDo_AllowCredentials_DownloadHost(t *testing.T) {
 	c.Username, c.Password = "alice", "s3kret"
 	var asked []string
 	c.AllowCredentials = func(r *Ref) bool { asked = append(asked, r.Host); return true }
+	c.AllowRedirect = func(r *Ref) bool { t.Errorf("AllowRedirect asked about %s", r.Host); return false }
 	if _, _, err := c.PullManifest(&Ref{Scheme: "http", Host: "registry.example", Repo: "r", Reference: "tag"}); err != nil {
 		t.Fatal(err)
 	}

@@ -79,6 +79,48 @@ func TestClientAfterMetadata_Hosts(t *testing.T) {
 	}
 }
 
+// TestClientAfterMetadata_Redirect pins which servers reached by a redirect may
+// receive the credentials: with or without a Cosign key, only those the command
+// line names.
+func TestClientAfterMetadata_Redirect(t *testing.T) {
+	type m = map[string]string
+	const plan = "reg.example.com/boot/plan:v1"
+	for _, tc := range []struct {
+		name string
+		cmd  m
+		to   string
+		want bool
+	}{
+		{"subdomain", m{"cloudboot.plan": plan}, "cdn.reg.example.com/", false},
+		{"other port", m{"cloudboot.plan": plan}, "reg.example.com:5000/", false},
+		{"nothing named", m{}, "reg.example.com/", false},
+		{"listed", m{"cloudboot.plan": plan, credentialHostsKey: "cdn.reg.example.com"}, "cdn.reg.example.com/", true},
+		{"other one listed", m{"cloudboot.plan": plan, credentialHostsKey: "cdn.reg.example.com"}, "cdn2.reg.example.com/", false},
+		{"every server", m{"cloudboot.plan": plan, credentialHostsKey: "*"}, "cdn.reg.example.com/", true},
+		{"plan registry, from another one", m{"cloudboot.plan": plan}, "reg.example.com/", true},
+		{"http, plan is https", m{"cloudboot.plan": plan}, "http://reg.example.com/", false},
+	} {
+		for _, key := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, key %v", tc.name, key), func(t *testing.T) {
+				setCosignKey(t, key)
+				logs := captureLog(t)
+				c := clientAfterMetadata(tc.cmd)
+				to := mustRef(t, tc.to)
+				if got := c.AllowRedirect(&oci.Ref{Scheme: to.Scheme, Host: to.Host}); got != tc.want {
+					t.Errorf("AllowRedirect(%s) = %v, want %v", tc.to, got, tc.want)
+				}
+				out := logs.String()
+				if got := strings.Contains(out, "a registry redirected there"); got == tc.want {
+					t.Errorf("warning logged = %v, want %v: %s", got, !tc.want, out)
+				}
+				if strings.Contains(out, "Cosign") {
+					t.Errorf("the warning blames a Cosign key: %s", out)
+				}
+			})
+		}
+	}
+}
+
 // TestClientAfterMetadata_Document checks that a metadata document changes the
 // plan and the token but not which registries may receive the credentials.
 func TestClientAfterMetadata_Document(t *testing.T) {
@@ -110,6 +152,18 @@ func TestClientAfterMetadata_Document(t *testing.T) {
 	if !c.AllowCredentials(mustRef(t, "reg.example.com/a:b")) {
 		t.Error("the registry named by the command line may not receive the credentials")
 	}
+	if c.AllowRedirect(mustRef(t, "other.example.com/a:b")) {
+		t.Error("the credentials may follow a redirect to the registry named by the document")
+	}
+
+	setCosignKey(t, false)
+	c = clientAfterMetadata(map[string]string{
+		"cloudboot.metadata.url": srv.URL,
+		"cloudboot.plan":         "reg.example.com/boot/plan:v1",
+	})
+	if c.AllowRedirect(mustRef(t, "other.example.com/a:b")) {
+		t.Error("no key: the credentials may follow a redirect to the registry named by the document")
+	}
 }
 
 // TestClientAfterMetadata_FetchError checks that boot goes on, with the
@@ -136,7 +190,7 @@ func TestClientAfterMetadata_FetchError(t *testing.T) {
 func TestCredentialHostsOf_UnreadableKey(t *testing.T) {
 	setCosignKey(t, true)
 	cosignKeyPath = filepath.Join(cosignKeyPath, "below-a-file")
-	if h := credentialHostsOf(map[string]string{}); h == nil || h.any {
+	if h := credentialHostsOf(map[string]string{}, &credentialHosts{}); h == nil || h.any {
 		t.Error("no restriction, want one")
 	}
 }
@@ -146,7 +200,7 @@ func TestNewClient_Credentials(t *testing.T) {
 		"rd.cloudboot.user":        "alice",
 		"rd.cloudboot.pass":        "s3kret",
 		"cloudboot.metadata.token": "tok",
-	}, nil)
+	}, &credentialHosts{}, &credentialHosts{})
 	if c.Username != "alice" || c.Password != "s3kret" || c.BearerToken != "tok" {
 		t.Errorf("got user %q, password %q, token %q", c.Username, c.Password, c.BearerToken)
 	}
@@ -156,7 +210,7 @@ func TestNewClient_Credentials(t *testing.T) {
 // setting that allows it and without a password written in the reference.
 func TestNewClient_Warning(t *testing.T) {
 	logs := captureLog(t)
-	c := newClient(map[string]string{}, &credentialHosts{})
+	c := newClient(map[string]string{}, &credentialHosts{}, &credentialHosts{})
 	for range 2 {
 		c.AllowCredentials(&oci.Ref{Scheme: "https", Host: "bob:hunter2@other.example.com"})
 	}

@@ -215,7 +215,8 @@ func TestFetchBearer_CredentialsStayEncrypted(t *testing.T) {
 }
 
 // TestClient_CredentialsStayEncrypted: whichever way an https registry points
-// at an http server, that server gets no credentials.
+// at an http server, that server gets no credentials, even if AllowRedirect
+// accepts it.
 func TestClient_CredentialsStayEncrypted(t *testing.T) {
 	received := 0
 	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
@@ -247,6 +248,7 @@ func TestClient_CredentialsStayEncrypted(t *testing.T) {
 		c := NewClient()
 		c.HTTP.Transport = srv.Client().Transport
 		c.Username, c.Password = "robot", "x"
+		c.AllowRedirect = func(*Ref) bool { return true }
 		_, err := c.PullBlob(newRefForServer(t, srv, "r", "tag"), testDigest, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "the credentials are not sent there") {
 			t.Errorf("%s: err = %v, want a refusal", tc.name, err)
@@ -259,11 +261,11 @@ func TestClient_CredentialsStayEncrypted(t *testing.T) {
 	}
 }
 
-// TestClient_RedirectToHTTP_AllowCredentials: an https registry redirects to
-// http on the same host name. When AllowCredentials refuses the http server,
-// the credentials are dropped and the redirect is followed; when it accepts
-// it, the redirect is refused, since the credentials would go in clear.
-func TestClient_RedirectToHTTP_AllowCredentials(t *testing.T) {
+// TestClient_RedirectToHTTP_AllowRedirect: an https registry redirects to http
+// on the same host name. When AllowRedirect refuses the http server, the
+// credentials are dropped and the redirect is followed; when it accepts it, the
+// redirect is refused, since the credentials would go in clear.
+func TestClient_RedirectToHTTP_AllowRedirect(t *testing.T) {
 	for _, allowHTTP := range []bool{false, true} {
 		var received []string
 		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -281,7 +283,7 @@ func TestClient_RedirectToHTTP_AllowCredentials(t *testing.T) {
 		c := NewClient()
 		c.HTTP.Transport = srv.Client().Transport
 		c.Username, c.Password = "robot", "x"
-		c.AllowCredentials = func(r *Ref) bool { return allowHTTP || r.Scheme == "https" }
+		c.AllowRedirect = func(*Ref) bool { return allowHTTP }
 		_, _, err := c.PullManifest(newRefForServer(t, srv, "r", "tag"))
 		if !sent {
 			t.Errorf("allowHTTP %v: the registry received no credentials", allowHTTP)
@@ -299,8 +301,8 @@ func TestClient_RedirectToHTTP_AllowCredentials(t *testing.T) {
 }
 
 // TestClient_RedirectToHTTP_AnonymousToken: a client without credentials keeps
-// the token the registry handed it, even if AllowCredentials refuses the http
-// server, so the redirect that would repeat it is refused.
+// the token the registry handed it, whatever AllowCredentials and AllowRedirect
+// say, so the redirect that would repeat it is refused.
 func TestClient_RedirectToHTTP_AnonymousToken(t *testing.T) {
 	received := 0
 	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
@@ -323,6 +325,7 @@ func TestClient_RedirectToHTTP_AnonymousToken(t *testing.T) {
 	c.HTTP.Transport = srv.Client().Transport
 	c.Username, c.Password, c.BearerToken = "", "", ""
 	c.AllowCredentials = func(*Ref) bool { return false }
+	c.AllowRedirect = c.AllowCredentials
 	_, _, err := c.PullManifest(newRefForServer(t, srv, "r", "tag"))
 	wantErr(t, err, "the credentials are not sent there")
 	if !redirected || received != 0 {
@@ -331,7 +334,8 @@ func TestClient_RedirectToHTTP_AnonymousToken(t *testing.T) {
 }
 
 // TestClient_LoginAfterRedirect: once a request to an https registry went
-// through http, the token server it is asked to log in to is not contacted.
+// through http, the token server it is asked to log in to is not contacted, even
+// if AllowRedirect accepts the server that asks.
 func TestClient_LoginAfterRedirect(t *testing.T) {
 	var target string // where the registry redirects a request without a token
 	var logins int
@@ -382,6 +386,7 @@ func TestClient_LoginAfterRedirect(t *testing.T) {
 		c := NewClient()
 		c.HTTP.Transport = srv.Client().Transport
 		c.Username, c.Password, c.BearerToken = tc.user, tc.user, ""
+		c.AllowRedirect = func(*Ref) bool { return true }
 		_, _, err := c.PullManifest(newRefForServer(t, srv, "r", "tag"))
 		if !tc.refused {
 			if err != nil || logins != 1 {

@@ -247,7 +247,7 @@ of scope for cloud-boot.
 | `ip=<klibc spec>`           | Static IPv4 instead of DHCP |
 | `rd.cloudboot.user=...`     | Registry basic-auth username |
 | `rd.cloudboot.pass=...`     | Registry basic-auth password |
-| `rd.cloudboot.hosts=<host[:port]>,…` | On an image that holds a Cosign key, the registries that may receive the registry credentials, besides those of `cloudboot.plan` and `cloudboot.image` on the command line. `*` means every registry. See [Which registries receive the credentials](#which-registries-receive-the-credentials). |
+| `rd.cloudboot.hosts=<host[:port]>,…` | The servers that may receive the registry credentials, besides those of `cloudboot.plan` and `cloudboot.image` on the command line. `*` means every server. Without a Cosign key in the image, this only matters for the servers a registry redirects to. See [Which registries receive the credentials](#which-registries-receive-the-credentials). |
 | `cloudboot.disk=<device>`   | **Disk mode**: mount this device, kexec into its `/boot` kernel |
 | `cloudboot.disk.fs=<type>`  | Filesystem type for `cloudboot.disk` (default `ext4`) |
 | `cloudboot.disk.kernel=<path>` | Pin a specific kernel under the mount (default: newest `/boot/vmlinuz-*`) |
@@ -468,15 +468,13 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   that holds a Cosign key, only the registries its command line names receive
   them: see [below](#which-registries-receive-the-credentials).
 - A redirect from HTTPS to `http` is refused when following it would repeat
-  credentials: those of the registry, the token it hands out (to anonymous
-  clients too), the metadata token, or the OpenStack application credential.
-  This includes a registry that redirects its blobs to `http` on the same host
-  name or a subdomain of it. To any other host name, a registry's credentials
-  are not repeated and the redirect is followed. The same goes for an `http`
-  server that an image holding a Cosign key
-  [withholds them from](#which-registries-receive-the-credentials), but only if
-  init has credentials for the registry that redirects: the token an anonymous
-  client was handed is not dropped, so the redirect is refused.
+  credentials: the metadata token, the OpenStack application credential, or the
+  token a registry hands to a client without credentials, if the `http` server
+  has the registry's host name or a subdomain of it. The credentials of a
+  registry are not repeated to an `http` server it redirects to, so the redirect
+  is followed, unless `rd.cloudboot.hosts` or the command line
+  [allows that server](#redirects-to-another-server) and it has such a name: the
+  redirect is then refused.
 - If a request to an HTTPS registry is redirected through `http` and then asked
   for a login, the pull fails and init does not log in, even if a later redirect
   led back to HTTPS. The error can name the `http` step instead of the server that
@@ -617,8 +615,10 @@ The registry credentials are `rd.cloudboot.user` and `rd.cloudboot.pass`, or
 `cloudboot.metadata.token`, whether it comes from the command line, Keystone or
 the metadata document.
 
-An image without a Cosign key sends them to every registry it pulls from. An
-image that holds one sends them only to:
+An image without a Cosign key sends them to every registry that a reference
+names, but not to the other servers a registry
+[redirects to](#redirects-to-another-server). An image that holds one sends them
+only to:
 
 - the registries of `cloudboot.plan` and `cloudboot.image`, as written on the
   image's own command line, not in the metadata document;
@@ -629,14 +629,23 @@ image that holds one sends them only to:
 The host and port must be the same as in the reference; the case of the host and
 of `http://` or `https://` does not matter. Over plain HTTP, the credentials are
 sent only if `cloudboot.insecure` is `1`, or if the entry or the command line's
-reference starts with `http://` or names `localhost` or `127.0.0.1`. Allowing a registry also allows the token server
-it asks clients to log in to and, for a `_service._proto` name, the servers its SRV
-records list. DNS chooses those servers, and a plan can set the resolvers with
-`dns = […]`: to prevent that, set `cloudboot.dns` on the command line or name the
-servers themselves.
+reference starts with `http://` or names `localhost` or `127.0.0.1`. Allowing a
+registry also allows the token server it asks clients to log in to and, for a
+`_service._proto` name, the servers its SRV records list. DNS chooses those
+servers, and a plan can set the resolvers with `dns = […]`: to prevent that, set
+`cloudboot.dns` on the command line or name the servers themselves.
 
-A redirect to another scheme, host or port is followed without the credentials,
-unless that server is allowed too. If it asks for a login, the pull fails, and the
+Init pulls from any other registry without credentials, and logs a warning that
+names the registry and this setting.
+
+This is about registries only: init also sends the token to
+`cloudboot.metadata.url`, on every image.
+
+#### Redirects to another server
+
+This applies to every image, with or without a Cosign key. A redirect to another
+scheme, host or port is followed without the credentials, unless the list above
+allows that server too. If it asks for a login, the pull fails, and the
 error names the server. Add it to `rd.cloudboot.hosts` if it has the registry's
 host name or a subdomain of it. With any other name, the redirected request never
 carries the credentials, so the pull still fails if the registry redirects every
@@ -649,13 +658,14 @@ name or a subdomain: once that server is allowed, the redirect would repeat the
 credentials in clear, so it is refused. If that server needs a login, name it in
 the reference, as `http://<host>`, instead of the registry that redirects.
 
-This is about registries only: init also sends the token to
-`cloudboot.metadata.url`, on every image.
+#### Before upgrading
 
-Init pulls from any other registry without credentials, and logs a warning that
-names the registry and this setting.
+If the image uses credentials, with or without a key: earlier versions sent them
+on when a registry redirected to a subdomain of its host name or to another port.
+If such a server needs them, the pull now fails, usually with a 401 or the error
+above. List that server in `rd.cloudboot.hosts`. `*` allows every server.
 
-**Before upgrading**, if the image holds a key and uses credentials: earlier
+If the image holds a key and uses credentials: earlier
 versions sent them to every registry. List in `rd.cloudboot.hosts` each registry
 that needs them and that `cloudboot.plan` or `cloudboot.image` on the command line
 does not name, or init fails when that registry refuses the pull. Check in
