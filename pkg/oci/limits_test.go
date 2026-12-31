@@ -330,6 +330,72 @@ func TestClient_RedirectToHTTP_AnonymousToken(t *testing.T) {
 	}
 }
 
+// TestClient_LoginAfterRedirect: once a request to an https registry went
+// through http, the token server it is asked to log in to is not contacted.
+func TestClient_LoginAfterRedirect(t *testing.T) {
+	var target string // where the registry redirects a request without a token
+	var logins int
+	var srv *httptest.Server
+	askLogin := func(w http.ResponseWriter) {
+		w.Header().Set("Www-Authenticate", `Bearer realm="`+srv.URL+`/token"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/back" {
+			http.Redirect(w, r, srv.URL+"/login", http.StatusTemporaryRedirect)
+			return
+		}
+		askLogin(w)
+	}))
+	defer plain.Close()
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token":
+			logins++
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		case r.URL.Path == "/login":
+			askLogin(w)
+		case r.URL.Path == "/again":
+			http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+		case r.Header.Get("Authorization") == "Bearer t":
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+			_, _ = w.Write([]byte("{}"))
+		default:
+			http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+	// Another host name than the registry's 127.0.0.1: net/http drops the
+	// Authorization header, so the redirect itself is followed.
+	other := strings.Replace(plain.URL, "127.0.0.1", "localhost", 1)
+	for _, tc := range []struct {
+		name, target, user string
+		refused            bool
+	}{
+		{"http", other + "/login?sig=hunter2", "robot", true},
+		{"http, then https", other + "/back?sig=hunter2", "robot", true},
+		{"http, anonymous", other + "/login?sig=hunter2", "", true},
+		{"https", srv.URL + "/login", "robot", false},
+		{"https twice", srv.URL + "/again", "robot", false},
+	} {
+		target, logins = tc.target, 0
+		c := NewClient()
+		c.HTTP.Transport = srv.Client().Transport
+		c.Username, c.Password, c.BearerToken = tc.user, tc.user, ""
+		_, _, err := c.PullManifest(newRefForServer(t, srv, "r", "tag"))
+		if !tc.refused {
+			if err != nil || logins != 1 {
+				t.Errorf("%s: %d login(s), err = %v, want one login", tc.name, logins, err)
+			}
+			continue
+		}
+		wantErr(t, err, "asked for a login after a redirect through "+other+": the credentials are not sent")
+		if logins != 0 {
+			t.Errorf("%s: %d login(s), want none", tc.name, logins)
+		}
+	}
+}
+
 func TestPullDescriptor_Empty(t *testing.T) {
 	ref, _ := serveBytes(t, nil)
 	desc := ocispec.Descriptor{Digest: testDigest}

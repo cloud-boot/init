@@ -987,9 +987,10 @@ func TestDo_AllowCredentials_Redirect(t *testing.T) {
 // TestDo_TransportWithoutRequest uses a Transport that leaves Response.Request
 // nil: a 401 must be handled as with any other, redirected or not.
 func TestDo_TransportWithoutRequest(t *testing.T) {
-	for _, tc := range []struct{ location, wantErr string }{
-		{"", "401 with no Www-Authenticate"},
-		{"http://registry.example:81/moved", "redirected to http://registry.example:81, which asks for a login"},
+	for _, tc := range []struct{ scheme, location, wantErr string }{
+		{"http", "", "401 with no Www-Authenticate"},
+		{"http", "http://registry.example:81/moved", "redirected to http://registry.example:81, which asks for a login"},
+		{"https", "https://registry.example/moved", "401 with no Www-Authenticate"},
 	} {
 		withSingleEndpoint(t, "registry.example")
 		c := NewClient()
@@ -1003,7 +1004,7 @@ func TestDo_TransportWithoutRequest(t *testing.T) {
 			}
 			return resp, nil
 		})}
-		_, _, err := c.PullManifest(&Ref{Scheme: "http", Host: "registry.example", Repo: "r", Reference: "tag"})
+		_, _, err := c.PullManifest(&Ref{Scheme: tc.scheme, Host: "registry.example", Repo: "r", Reference: "tag"})
 		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("location %q: error = %v, want %q", tc.location, err, tc.wantErr)
 		}
