@@ -140,6 +140,7 @@ var downloadDir = "/run/cloud-boot"
 func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 	log.SetPrefix("cloud-boot: ")
+	log.SetOutput(lineWriter{os.Stderr})
 	if err := run(); err != nil {
 		log.Printf("FATAL: %v", err)
 		for {
