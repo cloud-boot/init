@@ -485,6 +485,9 @@ bytes: they align the next archive, and end a legacy lz4 (`lz4 -l`) one.
   up read over `http`. Whoever can alter it there controls
   [what metadata may change](#what-metadata-may-change): use a metadata server
   that does not redirect to `http`.
+- Each log message takes one line of the console, and what is not printable in
+  it, such as a line feed or an escape character in a server's error, is written
+  `\n` or `\x1b`.
 - Trust comes from the CA bundle Go's `crypto/x509` finds at the standard
   paths; ship `/etc/ssl/certs/ca-certificates.crt` in the initramfs if you
   use a private CA.
