@@ -158,9 +158,40 @@ func TestErrStatus_NoQuery(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, err := NewClient().PullBlob(newRefForServer(t, srv, "r", "tag"), testDigest, io.Discard)
-	wantErr(t, err, "/store: expired")
+	wantErr(t, err, "/store: 403 Forbidden: expired")
 	if err != nil && strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("the error prints the query: %v", err)
+	}
+}
+
+// TestErrStatus: the code is reported whether or not the server explains it.
+func TestErrStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+		want string
+	}{
+		{"explained", http.StatusNotFound, "no such blob\n", ": 404 Not Found: no such blob"},
+		{"empty body", http.StatusNotFound, "", ": 404 Not Found"},
+		{"blank body", http.StatusBadGateway, " \n", ": 502 Bad Gateway"},
+		{"code without a name", 599, "", ": 599"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			resp, err := http.Get(srv.URL + "/v2/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if got, want := errStatus(resp).Error(), "GET "+srv.URL+"/v2/"+tc.want; got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
 	}
 }
 

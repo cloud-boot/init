@@ -893,10 +893,18 @@ func splitChallenge(s string) []string {
 	return out
 }
 
+// errStatus reports an answer whose status is not the one expected: the code,
+// then what the server says about it, if anything.
 func errStatus(r *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<10))
 	// The URL is the one that answered, after any redirect. Its query is left
 	// out: that of a blob store is a signature, good for downloading the blob.
 	u := url.URL{Scheme: r.Request.URL.Scheme, Host: r.Request.URL.Host, Path: r.Request.URL.Path}
-	return fmt.Errorf("%s %s: %s", r.Request.Method, u.String(), strings.TrimSpace(string(body)))
+	// The code and not r.Status, whose text is the server's to choose.
+	status := strings.TrimSpace(fmt.Sprintf("%d %s", r.StatusCode, http.StatusText(r.StatusCode)))
+	msg := strings.TrimSpace(string(body))
+	if msg == "" {
+		return fmt.Errorf("%s %s: %s", r.Request.Method, u.String(), status)
+	}
+	return fmt.Errorf("%s %s: %s: %s", r.Request.Method, u.String(), status, msg)
 }
